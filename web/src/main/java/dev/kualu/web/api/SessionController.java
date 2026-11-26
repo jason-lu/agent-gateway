@@ -1,5 +1,6 @@
 package dev.kualu.web.api;
 
+import dev.kualu.web.api.ApiDtos.ContextStatsResponse;
 import dev.kualu.web.api.ApiDtos.CreateSessionRequest;
 import dev.kualu.web.api.ApiDtos.HistoryMessage;
 import dev.kualu.web.api.ApiDtos.MessageResponse;
@@ -167,6 +168,22 @@ public class SessionController {
             return chatService.rawHistory(requireSession(username, id));
         } finally {
             turnMetrics.complete("raw-history", id, timings);
+            TurnTimings.clear();
+        }
+    }
+
+    /**
+     * Estimated token breakdown of the session's context by content kind
+     * (prompts / history / tool calls / skill / MCP definitions) plus the total.
+     * The chat window's context panel reads this to show what fills the payload.
+     */
+    @GetMapping("/{id}/context-stats")
+    public ContextStatsResponse contextStats(@AuthenticationPrincipal String username, @PathVariable String id) {
+        TurnTimings timings = TurnTimings.begin();
+        try {
+            return chatService.contextStats(requireSession(username, id));
+        } finally {
+            turnMetrics.complete("context-stats", id, timings);
             TurnTimings.clear();
         }
     }

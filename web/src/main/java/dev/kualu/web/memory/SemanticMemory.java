@@ -59,8 +59,28 @@ public class SemanticMemory {
      * Assembly failures never block the turn — the block is skipped and logged.
      */
     public List<ChatMessage> preamble(String owner, String userContent) {
+        Assembled assembled = assemble(owner, userContent);
+        if (assembled.block() != null) {
+            purge(owner, assembled.block());
+        }
+        return assembled.messages();
+    }
+
+    /**
+     * Read-only twin of {@link #preamble} for size estimates: the same messages,
+     * but the PII rescan never deletes anything (stats calls must not mutate).
+     */
+    public List<ChatMessage> previewPreamble(String owner, String userContent) {
+        return assemble(owner, userContent).messages();
+    }
+
+    /** The policy plus the assembled block, and the block the rescan wants purged (null on failure). */
+    private record Assembled(List<ChatMessage> messages, MemoryAssembler.Block block) {
+    }
+
+    private Assembled assemble(String owner, String userContent) {
         if (!enabled) {
-            return List.of();
+            return new Assembled(List.of(), null);
         }
         List<ChatMessage> out = new ArrayList<>(2);
         out.add(ChatMessage.system(MemoryPolicy.TEXT));
@@ -71,13 +91,12 @@ public class SemanticMemory {
             block = assembler.assemble(profile, entries, userContent);
         } catch (RuntimeException ex) {
             log.warn("semantic-memory[owner={}] assemble failed; memory block skipped", owner, ex);
-            return out;
+            return new Assembled(List.copyOf(out), null);
         }
-        purge(owner, block);
         if (!block.text().isBlank()) {
             out.add(ChatMessage.system(block.text()));
         }
-        return out;
+        return new Assembled(List.copyOf(out), block);
     }
 
     /** US-15: hard-delete whatever the rescan flagged, loudly but without content. */
