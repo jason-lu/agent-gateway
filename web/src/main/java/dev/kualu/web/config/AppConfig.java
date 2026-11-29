@@ -156,6 +156,12 @@ public class AppConfig {
 
     @Bean
     @ConditionalOnProperty(name = "agent.store", havingValue = "memory")
+    public dev.kualu.web.usage.TokenUsageStore inMemoryTokenUsageStore() {
+        return new dev.kualu.web.usage.InMemoryTokenUsageStore();
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "agent.store", havingValue = "memory")
     public dev.kualu.web.memory.MemoryStore inMemoryMemoryStore() {
         return new dev.kualu.web.memory.InMemoryMemoryStore();
     }

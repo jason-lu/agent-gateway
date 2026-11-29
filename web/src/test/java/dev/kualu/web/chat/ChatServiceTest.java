@@ -51,6 +51,12 @@ class ChatServiceTest {
             return chatReply;
         }
 
+        /** The compressor calls this overload; funnel into the {@code chat} stub. */
+        @Override
+        public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools, Integer maxTokens) {
+            return new AssistantTurn(chat(messages, maxTokens), List.of());
+        }
+
         @Override
         public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools) {
             replyPayloads.add(List.copyOf(messages));

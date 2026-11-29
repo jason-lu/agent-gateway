@@ -2,6 +2,7 @@ package dev.kualu.web.chat;
 
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.ChatMessage;
+import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.LlmException;
@@ -21,6 +22,8 @@ import dev.kualu.web.metrics.TurnMetrics;
 import dev.kualu.web.session.ImageRef;
 import dev.kualu.web.session.Session;
 import dev.kualu.web.session.SessionStore;
+import dev.kualu.web.usage.InMemoryTokenUsageStore;
+import dev.kualu.web.usage.TokenUsageStore;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +31,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +68,7 @@ public class ChatService {
     private final TurnMetrics turnMetrics;
     private final dev.kualu.web.moderation.ModerationService moderation;
     private final SemanticMemory semanticMemory;
+    private final TokenUsageStore tokenUsageStore;
     private final Executor compressExecutor;
 
     @Autowired
@@ -76,9 +81,10 @@ public class ChatService {
             ObjectProvider<UserMcpRegistry> userMcpRegistries,
             TurnMetrics turnMetrics,
             dev.kualu.web.moderation.ModerationService moderation,
-            SemanticMemory semanticMemory) {
+            SemanticMemory semanticMemory,
+            TokenUsageStore tokenUsageStore) {
         this(sessionStore, llmSettings, compressors, tools, mcpManagers, userMcpRegistries,
-                turnMetrics, moderation, newDaemonExecutor(), semanticMemory);
+                turnMetrics, moderation, newDaemonExecutor(), semanticMemory, tokenUsageStore);
     }
 
     /** Visible for tests: semantic memory off (keeps older call sites compiling). */
@@ -93,7 +99,7 @@ public class ChatService {
             dev.kualu.web.moderation.ModerationService moderation,
             Executor compressExecutor) {
         this(sessionStore, llmSettings, compressors, tools, mcpManagers, userMcpRegistries,
-                turnMetrics, moderation, compressExecutor, SemanticMemory.disabled());
+                turnMetrics, moderation, compressExecutor, SemanticMemory.disabled(), new InMemoryTokenUsageStore());
     }
 
     /** Visible for tests: lets them run compression inline (e.g. {@code Runnable::run}). */
@@ -108,6 +114,23 @@ public class ChatService {
             dev.kualu.web.moderation.ModerationService moderation,
             Executor compressExecutor,
             SemanticMemory semanticMemory) {
+        this(sessionStore, llmSettings, compressors, tools, mcpManagers, userMcpRegistries,
+                turnMetrics, moderation, compressExecutor, semanticMemory, new InMemoryTokenUsageStore());
+    }
+
+    /** Visible for tests: full control, including the usage store under test. */
+    ChatService(
+            SessionStore sessionStore,
+            LlmSettingsService llmSettings,
+            ObjectProvider<MemoryCompressor> compressors,
+            List<AgentTool> tools,
+            ObjectProvider<McpConnectionManager> mcpManagers,
+            ObjectProvider<UserMcpRegistry> userMcpRegistries,
+            TurnMetrics turnMetrics,
+            dev.kualu.web.moderation.ModerationService moderation,
+            Executor compressExecutor,
+            SemanticMemory semanticMemory,
+            TokenUsageStore tokenUsageStore) {
         this.sessionStore = sessionStore;
         this.llmSettings = llmSettings;
         this.compressor = compressors.getIfAvailable();
@@ -118,6 +141,7 @@ public class ChatService {
         this.moderation = moderation;
         this.compressExecutor = compressExecutor;
         this.semanticMemory = semanticMemory;
+        this.tokenUsageStore = tokenUsageStore;
     }
 
     private static ExecutorService newDaemonExecutor() {
@@ -126,6 +150,21 @@ public class ChatService {
             t.setDaemon(true);
             return t;
         });
+    }
+
+    /**
+     * Stores one consumption event for the owner. Statistics persistence must
+     * never fail a turn, so errors are logged and dropped.
+     */
+    private void recordUsageQuietly(Session session, TokenUsage usage) {
+        if (usage == null || usage.isEmpty()) {
+            return;
+        }
+        try {
+            tokenUsageStore.record(session.owner(), session.id(), usage, Instant.now());
+        } catch (RuntimeException ex) {
+            log.warn("token-usage record failed for session={}", session.id(), ex);
+        }
     }
 
     @PreDestroy
@@ -183,6 +222,9 @@ public class ChatService {
      */
     public String chat(Session session, String content, List<String> images, String providerId, String model) {
         LlmClient client = requireLlm(session.owner(), providerId, model);
+        // Captured up front: an inline compressor (tests) rebinds the thread-local
+        // collector, but this reference keeps the turn's totals readable.
+        TurnTimings collector = TurnTimings.current();
         // ConversationMemory is not thread-safe; serialize turns per session.
         synchronized (session.memory()) {
             String effective = gateInput(session, content);
@@ -195,6 +237,8 @@ public class ChatService {
                 return finalReply;
             } catch (LlmException ex) {
                 throw new UpstreamLlmException(ex.getMessage(), ex);
+            } finally {
+                recordUsageQuietly(session, collector == null ? null : collector.tokenUsage());
             }
         }
     }
@@ -202,6 +246,8 @@ public class ChatService {
     public String chatStream(Session session, String content, List<String> images, String providerId, String model,
             Consumer<String> onDelta) {
         LlmClient client = requireLlm(session.owner(), providerId, model);
+        // See chat(): the inline compressor rebinds the thread-local, not this reference.
+        TurnTimings collector = TurnTimings.current();
         synchronized (session.memory()) {
             String effective = gateInput(session, content);
             // Segments are checked (and masked) before they reach the client; a
@@ -233,6 +279,8 @@ public class ChatService {
                 throw ex instanceof LlmException llm
                         ? new UpstreamLlmException(llm.getMessage(), llm)
                         : ex;
+            } finally {
+                recordUsageQuietly(session, collector == null ? null : collector.tokenUsage());
             }
         }
     }
@@ -366,6 +414,7 @@ public class ChatService {
         } finally {
             TurnTimings.recordCompress((System.nanoTime() - startedAt) / 1_000_000, fired, summaryChars);
             turnMetrics.complete("compress", session.id(), timings);
+            recordUsageQuietly(session, timings.tokenUsage());
             TurnTimings.clear();
         }
     }

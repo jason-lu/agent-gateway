@@ -1,5 +1,6 @@
 package dev.kualu.llm.memory;
 
+import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.ToolCall;
@@ -281,7 +282,9 @@ public final class MemoryCompressor {
         if (client == null) {
             throw new LlmException("LLM is not configured");
         }
-        return client.chat(plan.requestMessages(), plan.maxTokens());
+        AssistantTurn turn = client.complete(plan.requestMessages(), List.of(), plan.maxTokens());
+        TurnTimings.recordTokenUsage(turn.usage());
+        return turn.content();
     }
 
     /**
@@ -399,8 +402,10 @@ public final class MemoryCompressor {
         }
         Map<String, String> digests = new LinkedHashMap<>();
         for (ToolDigestPlan.Batch batch : plan.batches()) {
-            String reply = client.chat(batch.requestMessages(), plan.maxDigestChars() * batch.toolCallIds().size());
-            digests.putAll(parseDigests(reply));
+            AssistantTurn turn = client.complete(batch.requestMessages(), List.of(),
+                    plan.maxDigestChars() * batch.toolCallIds().size());
+            TurnTimings.recordTokenUsage(turn.usage());
+            digests.putAll(parseDigests(turn.content()));
         }
         return digests;
     }

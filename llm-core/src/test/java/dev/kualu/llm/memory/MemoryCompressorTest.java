@@ -1,9 +1,11 @@
 package dev.kualu.llm.memory;
 
+import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.ToolCall;
+import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.metrics.TurnTimings;
@@ -46,6 +48,12 @@ class MemoryCompressorTest {
                 throw new LlmException("boom " + calls.size(), 500, "body");
             }
             return replies.get(Math.min(calls.size() - 1, replies.size() - 1));
+        }
+
+        /** The compressor calls this overload; funnel into the recorded {@code chat} stub. */
+        @Override
+        public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools, Integer maxTokens) {
+            return new AssistantTurn(chat(messages, maxTokens), List.of());
         }
     }
 

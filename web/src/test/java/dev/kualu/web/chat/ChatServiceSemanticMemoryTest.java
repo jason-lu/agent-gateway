@@ -103,6 +103,12 @@ class ChatServiceSemanticMemoryTest {
             return "REPLY";
         }
 
+        /** The compressor calls this overload; funnel into the {@code chat} stub. */
+        @Override
+        public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> toolSpecs, Integer maxTokens) {
+            return new AssistantTurn(chat(messages, maxTokens), List.of());
+        }
+
         @Override
         public String chatStream(List<ChatMessage> messages, java.util.function.Consumer<String> onDelta) {
             return chat(messages);

@@ -257,4 +257,30 @@ public final class ApiDtos {
     /** Entry edit: content only (kind and source are immutable). */
     public record MemoryUpdateBody(String content) {
     }
+
+    /**
+     * One time bucket of token consumption. {@code bucket} is the bucket start in
+     * Asia/Shanghai wall time: {@code yyyy-MM-dd} for day granularity, {@code yyyy-MM-dd'T'HH:00} for hour.
+     */
+    public record UsageBucket(String bucket, long promptTokens, long completionTokens, long totalTokens,
+            long reasoningTokens, long cachedTokens) {
+    }
+
+    /** Token sums over the whole queried window. */
+    public record UsageTotals(long promptTokens, long completionTokens, long totalTokens,
+            long reasoningTokens, long cachedTokens) {
+    }
+
+    /**
+     * Token consumption over {@code [from, to)}: the bucket series plus the window
+     * totals. {@code granularity} is {@code day} or {@code hour}.
+     */
+    public record UsageStatsResponse(String granularity, String from, String to,
+            UsageTotals totals, List<UsageBucket> buckets) {
+    }
+
+    /** Per-user consumption summary for the admin view; largest total first. */
+    public record UsageUserSummary(String username, long promptTokens, long completionTokens, long totalTokens,
+            long reasoningTokens, long cachedTokens, String lastUsedAt) {
+    }
 }

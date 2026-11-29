@@ -289,6 +289,12 @@ class ChatConsoleTest {
             return "SUMMARY-TEXT";
         }
 
+        /** The compressor calls this overload; funnel into the {@code chat} stub. */
+        @Override
+        public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools, Integer maxTokens) {
+            return new AssistantTurn(chat(messages, maxTokens), List.of());
+        }
+
         /** Tool-loop turns (the summariser's {@code chat} override serves only compression). */
         @Override
         public AssistantTurn completeStream(List<ChatMessage> messages, List<ToolSpec> tools,

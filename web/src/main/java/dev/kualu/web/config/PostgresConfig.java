@@ -146,6 +146,11 @@ public class PostgresConfig {
     }
 
     @Bean
+    public dev.kualu.web.usage.TokenUsageStore tokenUsageStore(JdbcTemplate jdbc) {
+        return new dev.kualu.web.usage.PostgresTokenUsageStore(jdbc);
+    }
+
+    @Bean
     public dev.kualu.web.memory.MemoryStore memoryStore(JdbcTemplate jdbc) {
         return new dev.kualu.web.memory.PostgresMemoryStore(jdbc);
     }

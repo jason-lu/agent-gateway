@@ -160,8 +160,16 @@ public class LlmClient {
      * completed turn: the reply text plus any tool calls the model requested.
      */
     public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools) {
+        return complete(messages, tools, null);
+    }
+
+    /**
+     * Like {@link #complete(List, List)} with an output-token cap.
+     * {@code maxTokens} of {@code null} leaves the cap to the provider default.
+     */
+    public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools, Integer maxTokens) {
         HttpResponse<String> response =
-                http.post(completionsUrl(), headers(false), requestJson(messages, false, tools, null));
+                http.post(completionsUrl(), headers(false), requestJson(messages, false, tools, maxTokens));
         return ChatResponses.assistantTurn(response);
     }
 
