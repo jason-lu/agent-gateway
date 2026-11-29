@@ -317,6 +317,7 @@ Forgot password (no session needed): `POST /api/v1/auth/forgot-password` with `{
 | DELETE | `/api/v1/sessions/{id}` | USER | Delete session |
 | GET | `/api/v1/sessions/{id}/messages` | USER | Message history |
 | GET | `/api/v1/sessions/{id}/messages/raw` | ADMIN | Raw message log (debug JSON export) |
+| GET | `/api/v1/sessions/{id}/context-stats` | USER | Estimated token breakdown of the context (prompts / history / tool calls / skill / MCP definitions) |
 | GET | `/api/v1/sessions/{id}/images/{imageId}` | USER | Stored message image (raw bytes) |
 | POST | `/api/v1/sessions/{id}/messages` | USER | `{content, images?, providerId?, model?}` → `{reply}` |
 | POST | `/api/v1/sessions/{id}/messages/stream` | USER | `{content, images?, providerId?, model?}` → SSE stream |

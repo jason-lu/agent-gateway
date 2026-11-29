@@ -1,12 +1,16 @@
 package dev.kualu.web.chat;
 
 import dev.kualu.llm.AgentTool;
+import dev.kualu.llm.ChatMessage;
+import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.LlmException;
+import dev.kualu.llm.memory.ContextBreakdown;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.llm.metrics.TurnTimings;
 import dev.kualu.llm.tools.ToolLoop;
 import dev.kualu.mcp.McpConnectionManager;
+import dev.kualu.web.api.ApiDtos.ContextStatsResponse;
 import dev.kualu.web.api.ApiDtos.HistoryMessage;
 import dev.kualu.web.api.ApiDtos.RawMessage;
 import dev.kualu.web.api.ApiDtos.RawToolCall;
@@ -278,6 +282,46 @@ public class ChatService {
                             message.usage()))
                     .toList();
         }
+    }
+
+    /**
+     * Estimated token breakdown of what the next request would carry for this
+     * session: the request-only prompts (tool policy, memory preamble), the
+     * context view of the conversation, tool-call traffic, and the tool
+     * definitions split into built-in ("skill") and MCP. The conversation part
+     * reflects the bounded context view, so turns already folded into the
+     * summary are not double-counted.
+     */
+    public ContextStatsResponse contextStats(Session session) {
+        synchronized (session.memory()) {
+            List<AgentTool> tools = toolsFor(session.owner());
+            List<ToolSpec> specs = tools.stream().map(ToolSpec::of).toList();
+            List<ChatMessage> requestOnly = new ArrayList<>(2);
+            if (!specs.isEmpty()) {
+                // Mirrors ToolLoop: the policy leads the request whenever tools are on offer.
+                requestOnly.add(ChatMessage.system(ToolLoop.TOOL_POLICY));
+            }
+            requestOnly.addAll(semanticMemory.previewPreamble(session.owner(), lastUserContent(session)));
+            ContextBreakdown breakdown = ContextBreakdown.of(
+                    session.memory().context(), requestOnly, specs);
+            return new ContextStatsResponse(
+                    breakdown.promptTokens(), breakdown.historyTokens(), breakdown.toolCallTokens(),
+                    breakdown.skillTokens(), breakdown.mcpTokens(), breakdown.totalTokens());
+        }
+    }
+
+    /**
+     * The newest user turn, as the anchor the memory block's relevance ranking
+     * would use for the next request. Blank when the session has no user turn yet.
+     */
+    private static String lastUserContent(Session session) {
+        List<ChatMessage> all = session.memory().messages();
+        for (int i = all.size() - 1; i >= 0; i--) {
+            if ("user".equals(all.get(i).role())) {
+                return all.get(i).content();
+            }
+        }
+        return "";
     }
 
     /** Stored image refs become fetchable URLs; data URIs and http(s) URLs pass through. */

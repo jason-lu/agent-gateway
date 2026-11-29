@@ -1,5 +1,6 @@
 package dev.kualu.web.api;
 
+import dev.kualu.web.api.ApiDtos.ContextStatsResponse;
 import dev.kualu.web.api.ApiDtos.CreateSessionRequest;
 import dev.kualu.web.api.ApiDtos.HistoryMessage;
 import dev.kualu.web.api.ApiDtos.MessageResponse;
@@ -171,6 +172,22 @@ public class SessionController {
         }
     }
 
+    /**
+     * Estimated token breakdown of the session's context by content kind
+     * (prompts / history / tool calls / skill / MCP definitions) plus the total.
+     * The chat window's context panel reads this to show what fills the payload.
+     */
+    @GetMapping("/{id}/context-stats")
+    public ContextStatsResponse contextStats(@AuthenticationPrincipal String username, @PathVariable String id) {
+        TurnTimings timings = TurnTimings.begin();
+        try {
+            return chatService.contextStats(requireSession(username, id));
+        } finally {
+            turnMetrics.complete("context-stats", id, timings);
+            TurnTimings.clear();
+        }
+    }
+
     @PostMapping("/{id}/messages")
     public MessageResponse send(
             @AuthenticationPrincipal String username,
@@ -205,7 +222,9 @@ public class SessionController {
             throw ex;
         }
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
-        Thread worker = new Thread(() -> {
+        // Virtual thread: the worker spends the turn blocked on upstream I/O. It
+        // inherits the InheritableThreadLocal collector like a platform thread would.
+        Thread.ofVirtual().name("chat-sse-" + id).start(() -> {
             try {
                 String reply = chatService.chatStream(session, body.content(), body.images(),
                         body.providerId(), body.model(), delta -> {
@@ -260,9 +279,7 @@ public class SessionController {
                 turnMetrics.complete("stream", id, timings);
                 TurnTimings.clear();
             }
-        }, "chat-sse-" + id);
-        worker.setDaemon(true);
-        worker.start();
+        });
         // The worker inherited its own binding at construction; clearing here only
         // releases the servlet thread's slot.
         TurnTimings.clear();

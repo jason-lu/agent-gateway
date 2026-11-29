@@ -42,6 +42,19 @@ public final class ApiDtos {
             List<String> images, TokenUsage usage) {
     }
 
+    /**
+     * Estimated token breakdown of one session's context by content kind. The
+     * five buckets partition what the next request would carry: standing
+     * prompts (system prompt, tool policy, memory preamble), the conversation
+     * (user/assistant turns plus the folded summary), tool-call traffic, and
+     * the tool definitions split into built-in ({@code skillTokens}) and MCP.
+     * Estimates use the memory compressor's rough text gauge, not a tokenizer;
+     * {@code totalTokens} is the five summed.
+     */
+    public record ContextStatsResponse(int promptTokens, int historyTokens, int toolCallTokens,
+            int skillTokens, int mcpTokens, int totalTokens) {
+    }
+
     public record HealthResponse(String status, boolean llmConfigured, boolean dbUp) {
     }
 
