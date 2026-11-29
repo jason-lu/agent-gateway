@@ -222,7 +222,9 @@ public class SessionController {
             throw ex;
         }
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
-        Thread worker = new Thread(() -> {
+        // Virtual thread: the worker spends the turn blocked on upstream I/O. It
+        // inherits the InheritableThreadLocal collector like a platform thread would.
+        Thread.ofVirtual().name("chat-sse-" + id).start(() -> {
             try {
                 String reply = chatService.chatStream(session, body.content(), body.images(),
                         body.providerId(), body.model(), delta -> {
@@ -277,9 +279,7 @@ public class SessionController {
                 turnMetrics.complete("stream", id, timings);
                 TurnTimings.clear();
             }
-        }, "chat-sse-" + id);
-        worker.setDaemon(true);
-        worker.start();
+        });
         // The worker inherited its own binding at construction; clearing here only
         // releases the servlet thread's slot.
         TurnTimings.clear();
