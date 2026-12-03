@@ -47,7 +47,7 @@ Every user picks a concrete model in the chat window (`GET /api/v1/llm/models` l
 | Database user | `AGENT_DB_USERNAME` | — | `agent.db.username` (default `postgres`) |
 | Database password | `AGENT_DB_PASSWORD` | — | `agent.db.password` (**no default, never in source**) |
 | Memory compression | `AGENT_MEMORY_ENABLED` | — | `agent.memory.enabled` (default `true`) |
-| Compression threshold (tokens) | `AGENT_MEMORY_MAX_TOKENS` | — | `agent.memory.max-tokens` (default `500000`) |
+| Compression threshold (tokens) | `AGENT_MEMORY_MAX_TOKENS` | — | `agent.memory.max-tokens` (default `32000`) |
 | Verbatim tail budget (tokens) | `AGENT_MEMORY_KEEP_TOKENS` | — | `agent.memory.keep-tokens` (default `4096`) |
 | Summary length cap | `AGENT_MEMORY_MAX_SUMMARY_CHARS` | — | `agent.memory.max-summary-chars` (default `4000`) |
 | Summary instruction | `AGENT_MEMORY_INSTRUCTION` | — | `agent.memory.instruction` (default: `summarize-instruction.txt`) |
@@ -60,7 +60,7 @@ Every user picks a concrete model in the chat window (`GET /api/v1/llm/models` l
 | MCP client | `AGENT_MCP_ENABLED` | — | `agent.tools.mcp.enabled` (default `true`) |
 | MCP config file | `AGENT_MCP_CONFIG` | — | `agent.tools.mcp.config` (default `./mcp.json`) |
 | MCP call timeout | `AGENT_MCP_TIMEOUT` | — | `agent.tools.mcp.default-timeout-seconds` (default `60`) |
-| MCP output limit | `AGENT_MCP_OUTPUT_LIMIT` | — | `agent.tools.mcp.output-limit` (default `8000`) |
+| MCP output limit | `AGENT_MCP_OUTPUT_LIMIT` | — | `agent.tools.mcp.output-limit` (default `3000`) |
 | MCP tool refresh | `AGENT_MCP_REFRESH` | — | `agent.tools.mcp.refresh-seconds` (default `300`, `0` disables) |
 | Web search tool | `AGENT_WEBSEARCH_ENABLED` | — | `agent.tools.websearch.enabled` (default `true`; registered only when an API key is present) |
 | Web search API key | `TAVILY_API_KEY` | — | `agent.tools.websearch.api-key` (no default — get one at tavily.com) |
@@ -117,7 +117,7 @@ The console keeps multi-turn memory in session: each message is sent with prior 
 
 ### Memory compression
 
-By default the full history is sent with every request, so long conversations grow without bound. Enable compression (on by default) to keep the payload bounded. Compression runs as a **two-stage ladder** once the context's **token occupancy** passes `max-tokens` (default 500000) — the occupancy is the newest assistant turn's measured `usage.promptTokens` (the request that call actually carried) when the upstream reports one, and falls back to a CJK-aware text estimate of the context when it does not:
+By default the full history is sent with every request, so long conversations grow without bound. Enable compression (on by default) to keep the payload bounded. Compression runs as a **two-stage ladder** once the context's **token occupancy** passes `max-tokens` (default 32000) — the occupancy is the newest assistant turn's measured `usage.promptTokens` (the request that call actually carried) when the upstream reports one, and falls back to a CJK-aware text estimate of the context when it does not:
 
 1. **Tool digests first.** Every `tool` result in the context that is longer than 600 chars is condensed by a summarisation pass (one bounded call per batch of results, digest budget 400 chars each) and its content is replaced in place by a `【工具结果摘要】` digest — the `toolCallId` stays, so the tool-call pairing in the request remains valid. Conversation turns stay verbatim. When the digests alone bring the context back under `max-tokens`, nothing else is compressed. Raw tool dumps are data rather than conversation, and their raw text is the one thing compression rewrites in the stored history; user/assistant turns are never touched. Terse results (≤ 600 chars) cannot shrink and are left as-is.
 2. **Conversation fold only when that is not enough.** The oldest turns are folded into a single summary message; the most recent turns that fit the `keep-tokens` budget (default 4096) stay verbatim, the cut never splits a turn and never orphans a tool result. The summary is regenerated incrementally — the previous summary plus the turns that just aged out — so the cost does not grow with the conversation.
@@ -502,7 +502,7 @@ To keep the payload bounded over a long session, wrap the memory with `MemoryCom
 ```java
 import dev.kualu.llm.memory.MemoryCompressor;
 
-MemoryCompressor compressor = new MemoryCompressor(client, 500000, 4096, null, 4000);
+MemoryCompressor compressor = new MemoryCompressor(client, 32000, 4096, null, 4000);
 // before each request:
 compressor.maybeCompress(memory, "session=abc");
 List<ChatMessage> payload = memory.withUser(user);

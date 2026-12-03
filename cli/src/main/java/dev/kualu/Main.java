@@ -60,7 +60,7 @@ public class Main {
             new ChatConsole(client, in, System.out, streaming, compressor, () -> {
                 List<AgentTool> all = new ArrayList<>(staticTools);
                 all.addAll(mcp.tools());
-                return all;
+                return dev.kualu.llm.tools.LazyTools.wrap(all);
             }, moderator).run();
         } finally {
             mcp.close();
@@ -107,7 +107,7 @@ public class Main {
                 servers,
                 McpConnectionManager.DEFAULT_HANDSHAKE_TIMEOUT,
                 Duration.ofSeconds(Long.parseLong(envOr("AGENT_MCP_TIMEOUT", "60"))),
-                Integer.parseInt(envOr("AGENT_MCP_OUTPUT_LIMIT", "8000")),
+                Integer.parseInt(envOr("AGENT_MCP_OUTPUT_LIMIT", "3000")),
                 Duration.ofSeconds(Long.parseLong(envOr("AGENT_MCP_REFRESH", "300"))));
         manager.start();
         return manager;
@@ -160,7 +160,7 @@ public class Main {
             log.info("memory-compress configured: enabled=false");
             return null;
         }
-        int maxTokens = Integer.parseInt(envOr("AGENT_MEMORY_MAX_TOKENS", "500000"));
+        int maxTokens = Integer.parseInt(envOr("AGENT_MEMORY_MAX_TOKENS", "32000"));
         int keepTokens = Integer.parseInt(envOr("AGENT_MEMORY_KEEP_TOKENS", "4096"));
         int maxSummaryChars = Integer.parseInt(envOr("AGENT_MEMORY_MAX_SUMMARY_CHARS", "4000"));
         String instruction = envOr("AGENT_MEMORY_INSTRUCTION", "");

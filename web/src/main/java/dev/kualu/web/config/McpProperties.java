@@ -16,7 +16,7 @@ public record McpProperties(
         @DefaultValue("true") boolean enabled,
         @DefaultValue("./mcp.json") String config,
         @DefaultValue("60") long defaultTimeoutSeconds,
-        @DefaultValue("8000") int outputLimit,
+        @DefaultValue("3000") int outputLimit,
         @DefaultValue("300") long refreshSeconds,
         List<Server> servers) {
 

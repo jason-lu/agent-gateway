@@ -40,7 +40,7 @@ public final class McpConnectionManager implements AutoCloseable {
 
     public static final Duration DEFAULT_HANDSHAKE_TIMEOUT = Duration.ofSeconds(10);
     public static final Duration DEFAULT_CALL_TIMEOUT = Duration.ofSeconds(60);
-    public static final int DEFAULT_OUTPUT_LIMIT = 8000;
+    public static final int DEFAULT_OUTPUT_LIMIT = 3000;
     public static final Duration DEFAULT_REFRESH_INTERVAL = Duration.ofMinutes(5);
     private static final Duration MAX_BACKOFF = Duration.ofMinutes(5);
     /** A failed {@code tools/list} (rate limit, flaky upstream) retries long before the periodic refresh. */
