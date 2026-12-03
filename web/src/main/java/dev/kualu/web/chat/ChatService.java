@@ -198,7 +198,7 @@ public class ChatService {
         if (manager != null) {
             all.addAll(manager.toolsExcluding(overridden));
         }
-        return all;
+        return dev.kualu.llm.tools.LazyTools.wrap(all);
     }
 
     /**

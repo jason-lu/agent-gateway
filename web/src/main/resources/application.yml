@@ -53,7 +53,7 @@ agent:
     password: ${AGENT_DB_PASSWORD:}
   memory:
     enabled: ${AGENT_MEMORY_ENABLED:true}
-    max-tokens: ${AGENT_MEMORY_MAX_TOKENS:500000}
+    max-tokens: ${AGENT_MEMORY_MAX_TOKENS:32000}
     keep-tokens: ${AGENT_MEMORY_KEEP_TOKENS:4096}
     max-summary-chars: ${AGENT_MEMORY_MAX_SUMMARY_CHARS:4000}
     instruction: ${AGENT_MEMORY_INSTRUCTION:}
@@ -112,7 +112,7 @@ agent:
       enabled: ${AGENT_MCP_ENABLED:true}
       config: ${AGENT_MCP_CONFIG:./mcp.json}
       default-timeout-seconds: ${AGENT_MCP_TIMEOUT:60}
-      output-limit: ${AGENT_MCP_OUTPUT_LIMIT:8000}
+      output-limit: ${AGENT_MCP_OUTPUT_LIMIT:3000}
       refresh-seconds: ${AGENT_MCP_REFRESH:300}
       servers: []
   asr:

@@ -126,6 +126,19 @@ public final class McpToolAdapter implements AgentTool {
         }
     }
 
+    /** True when the rendered text already is this JSON value (formatting-insensitive). */
+    private static boolean textMatchesStructured(StringBuilder text, JsonObject structured) {
+        String body = text.toString().strip();
+        if (body.isEmpty()) {
+            return false;
+        }
+        try {
+            return JsonParser.parseString(body).equals(structured);
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
+
     private static JsonObject parseArguments(String argumentsJson) {
         if (argumentsJson == null || argumentsJson.isBlank()) {
             return new JsonObject();
@@ -146,7 +159,9 @@ public final class McpToolAdapter implements AgentTool {
             }
             text.append(renderBlock(content.get(i)));
         }
-        if (result.structuredContent() != null) {
+        // A JSON text block plus the same value as structuredContent is one answer,
+        // not two: printing both makes the model read every payload twice.
+        if (result.structuredContent() != null && !textMatchesStructured(text, result.structuredContent())) {
             if (!text.isEmpty()) {
                 text.append('\n');
             }

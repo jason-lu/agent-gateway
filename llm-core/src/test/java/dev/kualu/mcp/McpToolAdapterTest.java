@@ -85,6 +85,26 @@ class McpToolAdapterTest {
     }
 
     @Test
+    void structuredContentRepeatingTheTextBlockIsNotAppendedTwice() {
+        JsonObject structured = new JsonObject();
+        structured.addProperty("path", "a.xlsx");
+        structured.addProperty("size_bytes", 12);
+        // FastMCP renders dict returns as a JSON text block AND structuredContent.
+        String result = returning(textBlock("{\"path\": \"a.xlsx\", \"size_bytes\": 12}"), false, structured)
+                .execute("{}");
+        assertFalse(result.contains("(structuredContent)"));
+        assertTrue(result.contains("a.xlsx"));
+    }
+
+    @Test
+    void structuredContentDifferingFromTheTextIsStillAppended() {
+        JsonObject structured = new JsonObject();
+        structured.addProperty("n", 1);
+        String result = returning(textBlock("{\"n\": 2}"), false, structured).execute("{}");
+        assertTrue(result.contains("(structuredContent)"));
+    }
+
+    @Test
     void errorFlagPrefixesResultText() {
         assertEquals("error: boom", returning(textBlock("boom"), true, null).execute("{}"));
     }
