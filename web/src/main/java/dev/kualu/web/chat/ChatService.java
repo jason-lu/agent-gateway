@@ -301,11 +301,10 @@ public class ChatService {
     public List<HistoryMessage> history(Session session) {
         synchronized (session.memory()) {
             return session.memory().messages().stream()
-                    .filter(message -> "user".equals(message.role())
-                            || ("assistant".equals(message.role()) && !message.content().isBlank()))
+                    .filter(ChatService::visibleInHistory)
                     .map(message -> new HistoryMessage(message.role(), message.content(),
                             message.images() == null ? null : message.images().stream()
-                                    .map(image -> toDisplayUrl(session.id(), image))
+                                    .map(ChatService::toDisplayUrl)
                                     .toList()))
                     .toList();
         }
@@ -330,6 +329,118 @@ public class ChatService {
                             message.usage()))
                     .toList();
         }
+    }
+
+    /**
+     * Forks a new session from {@code source}: every raw turn up to and including
+     * {@code historyIndex} (an index into {@link #history}) is copied over, and the
+     * source is left untouched. Summary markers are dropped — compression never
+     * deletes raw turns, so the branch starts from the full transcript of the
+     * prefix and the model sees the forked window verbatim. Tool digests stay as
+     * stored: their raw text was already replaced in the source. Image refs are
+     * resolved to content so the branch outlives the source session.
+     *
+     * @throws IllegalArgumentException when {@code historyIndex} is out of range
+     */
+    public Session branch(Session source, int historyIndex) {
+        List<ChatMessage> prefix;
+        String title;
+        synchronized (source.memory()) {
+            List<ChatMessage> all = source.memory().messages();
+            int cutoff = historyToRawIndex(all, historyIndex);
+            prefix = new ArrayList<>(cutoff + 1);
+            for (int i = 0; i <= cutoff; i++) {
+                ChatMessage message = all.get(i);
+                if (isSummaryMarker(message)) {
+                    continue;
+                }
+                prefix.add(resolveImages(message));
+            }
+            title = branchTitle(prefix);
+        }
+        Session target = sessionStore.create(source.owner(), null);
+        target.setTitle(title);
+        target.memory().replaceAll(prefix);
+        sessionStore.appendMessages(target);
+        return target;
+    }
+
+    /**
+     * Maps an index into the {@link #history} listing to its raw position in
+     * {@code all}. The two listings share {@link #visibleInHistory}, so tool
+     * traffic and blank assistant turns shift the raw index without appearing
+     * in the listing.
+     */
+    private static int historyToRawIndex(List<ChatMessage> all, int historyIndex) {
+        if (historyIndex < 0) {
+            throw new IllegalArgumentException("history index must be >= 0 (got " + historyIndex + ")");
+        }
+        int seen = 0;
+        for (int i = 0; i < all.size(); i++) {
+            if (visibleInHistory(all.get(i))) {
+                if (seen == historyIndex) {
+                    return i;
+                }
+                seen++;
+            }
+        }
+        throw new IllegalArgumentException(
+                "history index out of range: " + historyIndex + " (visible turns: " + seen + ")");
+    }
+
+    /** Turns the chat window renders: every user turn, and assistant turns that say something. */
+    private static boolean visibleInHistory(ChatMessage message) {
+        return "user".equals(message.role())
+                || ("assistant".equals(message.role()) && !message.content().isBlank());
+    }
+
+    private static boolean isSummaryMarker(ChatMessage message) {
+        return "system".equals(message.role())
+                && message.content().startsWith(MemoryCompressor.SUMMARY_PREFIX);
+    }
+
+    /** "分支 · <last user snippet>" so a fork is easy to spot in the sidebar. */
+    private static String branchTitle(List<ChatMessage> prefix) {
+        String lastUser = null;
+        for (ChatMessage message : prefix) {
+            if ("user".equals(message.role()) && !message.content().isBlank()) {
+                lastUser = message.content();
+            }
+        }
+        return lastUser == null ? "分支" : "分支 · " + deriveTitle(lastUser);
+    }
+
+    /**
+     * Inlines externalised image pixels so the copy is self-contained: the store
+     * keys image rows by session, so a raw ref would dangle once the source
+     * session is deleted. Unresolvable refs are kept as-is (reachable while the
+     * source lives).
+     */
+    private ChatMessage resolveImages(ChatMessage message) {
+        List<String> images = message.images();
+        if (images == null || images.isEmpty()) {
+            return message;
+        }
+        List<String> resolved = new ArrayList<>(images.size());
+        boolean changed = false;
+        for (String image : images) {
+            if (ImageRef.isRef(image)) {
+                String content = sessionStore
+                        .findImageContent(ImageRef.sessionIdOf(image), ImageRef.imageIdOf(image))
+                        .orElse(null);
+                if (content != null) {
+                    resolved.add(content);
+                    changed = true;
+                    continue;
+                }
+            }
+            resolved.add(image);
+        }
+        if (!changed) {
+            return message;
+        }
+        return new ChatMessage(message.role(), message.content(), message.toolCallId(),
+                message.toolCalls(), resolved, message.usage());
     }
 
     /**
@@ -372,10 +483,14 @@ public class ChatService {
         return "";
     }
 
-    /** Stored image refs become fetchable URLs; data URIs and http(s) URLs pass through. */
-    private static String toDisplayUrl(String sessionId, String image) {
+    /**
+     * Stored image refs become fetchable URLs under the session the ref names
+     * (a forked branch may carry pixels whose rows live in another session);
+     * data URIs and http(s) URLs pass through.
+     */
+    private static String toDisplayUrl(String image) {
         return ImageRef.isRef(image)
-                ? "/api/v1/sessions/" + sessionId + "/images/" + ImageRef.imageIdOf(image)
+                ? "/api/v1/sessions/" + ImageRef.sessionIdOf(image) + "/images/" + ImageRef.imageIdOf(image)
                 : image;
     }
 

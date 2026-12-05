@@ -1,5 +1,6 @@
 package dev.kualu.web.api;
 
+import dev.kualu.web.api.ApiDtos.BranchSessionRequest;
 import dev.kualu.web.api.ApiDtos.ContextStatsResponse;
 import dev.kualu.web.api.ApiDtos.CreateSessionRequest;
 import dev.kualu.web.api.ApiDtos.HistoryMessage;
@@ -114,6 +115,34 @@ public class SessionController {
             throw new SessionNotFoundException();
         }
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * Forks a new session from this one: every raw turn up to and including
+     * {@code atIndex} (an index into the {@link #history} listing) is copied
+     * into a fresh session and the source is left untouched. The chat window's
+     * "从这里分叉" action uses this to revisit an earlier decision point with a
+     * different choice.
+     */
+    @PostMapping("/{id}/branch")
+    public ResponseEntity<SessionResponse> branch(
+            @AuthenticationPrincipal String username,
+            @PathVariable String id,
+            @RequestBody BranchSessionRequest body) {
+        if (body == null || body.atIndex() < 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "atIndex must be >= 0");
+        }
+        Session source = requireSession(username, id);
+        TurnTimings timings = TurnTimings.begin();
+        try {
+            Session created = chatService.branch(source, body.atIndex());
+            return ResponseEntity.status(HttpStatus.CREATED).body(toResponse(created));
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
+        } finally {
+            turnMetrics.complete("branch", id, timings);
+            TurnTimings.clear();
+        }
     }
 
     /**
