@@ -16,6 +16,13 @@ public final class ApiDtos {
     public record CreateSessionRequest(String systemPrompt) {
     }
 
+    /**
+     * Fork body: {@code atIndex} is an index into the history listing; the new
+     * session keeps every raw turn up to and including that one.
+     */
+    public record BranchSessionRequest(int atIndex) {
+    }
+
     public record SessionResponse(String id, String owner, String title, String createdAt, int messageCount) {
     }
 
