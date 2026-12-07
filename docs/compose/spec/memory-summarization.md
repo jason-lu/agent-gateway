@@ -1,7 +1,7 @@
 ---
 feature: memory-summarization
 status: delivered
-updated: 2026-11-25
+updated: 2026-12-07
 source: main
 ---
 
@@ -64,7 +64,7 @@ source: main
 - **新变旧的原文轮次**（上次 tail 中被挤出去的部分）作为 `turns` 传入；
 - 二者一起合成新摘要，落在新的折叠分界点；旧摘要标记被移除，更早已折叠的原文继续留在 `messages()`、继续只由摘要代表。
 
-这样单次压缩的 LLM 输入与 `keepTokens` 同阶，不随会话总长度增长。
+这样单次压缩的 LLM 输入有界（`FOLD_INPUT_CHARS` 封顶，见 S2.4），不随会话总长度增长。
 
 ### [S2.2] `MemoryCompressor`（`llm-core`，包 `dev.kualu.llm.memory`）
 
@@ -143,6 +143,8 @@ role: content
 
 **输入有界（2026-11-20 修订）**：`[Older turns]` 里每条 `content` 都被 `abbreviate()` 截断——普通 user/assistant 轮次上限 `MAX_TURN_CHARS = 2000`，`tool` 结果上限 `MAX_TOOL_CHARS = 240`，超出部分带 `… [truncated N chars]` 标记。tool 结果是搜索原文 dump、不是对话，所以缩得最狠，避免它把真正的问答淹没（此前正是无界 tool dump 撑爆摘要模型输入、导致"只总结第一个问题"）。截断做了代理对（surrogate pair）安全处理。
 
+**输入与截断再收界（2026-12-07 修订）**：① assistant 轮 `toolCalls` 的 `arguments` 同样经 `abbreviate()` 截断（`MAX_TOOL_ARGS_CHARS = 400`）——arguments 可携带整个文件体，是无界输入的另一条漏网路径。② fold 请求整体按渲染后 `FOLD_INPUT_CHARS = 64000` 封顶：`prepare` 只折最旧切片中装得下的轮次，剩余原文留待后续折叠；切点沿用 user 边界规则——预算落在 run 中间先回退到 run 起点，回退到 0 则前滚到下一个 user 整段折叠，**宁可单 run 略超预算也不拆 run**。③ 摘要正文超 `max-summary-chars` 的机械截断改为 `truncateSummary`：保留首行 `# 标题` 与结尾段、中段打 `… [truncated]` 标记（旧的保头砍尾会正好砍掉最新问题与未决事项）；指令（`summarize-instruction.txt`）同步改为「预算不足时先淘汰最旧的清单项，最新问题/目标/未决永不淘汰」，并告知截断保尾、关键内容收尾放置。
+
 返回文本写回时加上前缀：`【历史对话摘要】` + 返回文本。增量压缩前，旧摘要正文会先经 `stripSummaryHeading()` 剥掉开头的 `# 摘要`/`# Summary` 标题行，避免二次折叠叠加出 `# 摘要\n# 摘要`。
 
 **后端兼容性**：摘要以独立 `system` 消息出现在折叠分界点（OpenAI 风格普遍支持）。若目标后端只允许单条 system，改为把摘要拼进原 system 提示末尾——改动集中在 `buildSummaryMessage` 一处。
@@ -152,7 +154,7 @@ role: content
 | Web key | CLI env | 默认 | 说明 |
 |---|---|---|---|
 | `agent.memory.enabled` | `AGENT_MEMORY_ENABLED` | `true` | 总开关，关掉即回退到全量历史 |
-| `agent.memory.max-tokens` | `AGENT_MEMORY_MAX_TOKENS` | `500000` | 触发阈值（context 的 token 占用；优先取最近一次模型调用实测的 `usage.promptTokens`，无实测值按文本估算） |
+| `agent.memory.max-tokens` | `AGENT_MEMORY_MAX_TOKENS` | `32000` | 触发阈值（context 的 token 占用；优先取最近一次模型调用实测的 `usage.promptTokens`，无实测值按文本估算） |
 | `agent.memory.keep-tokens` | `AGENT_MEMORY_KEEP_TOKENS` | `4096` | 压缩后保留原文的 token 预算（按 user 轮边界回退，可略超） |
 | `agent.memory.instruction` | `AGENT_MEMORY_INSTRUCTION` | 见 S2.4 | 自定义摘要指令 |
 
@@ -283,3 +285,4 @@ role: content
 - **摘要输入有界 + 标题纪律（2026-11-20 修订）**：线上出现「历史对话摘要只总结第一个问题」——根因是摘要请求的**输入无上限**：`summarizePrompt` 把每条被折叠轮次的 `content()` 原样拼进 `[Older turns]`，`tool` 结果（web_search 单条最长 8000 字符）把真正的问答淹没，flash 摘要模型的注意力只落在开头第一条，且输出成聊天口吻而非摘要。修订分两层：① 指令（`summarize-instruction.txt`）加「`[Older turns]` 只读、不得续写/回答」+「输出以 `# 摘要` 标题开头」两条纪律；② 代码（`MemoryCompressor`）给输入加界——`abbreviate()` 按角色截断（`MAX_TURN_CHARS=2000`、`MAX_TOOL_CHARS=240`，带 `[truncated]` 标记），增量压缩前用 `stripSummaryHeading()` 剥掉旧标题避免叠加，成功日志加 `input N chars` 便于诊断超长折叠。部署侧摘要模型从 flash 换到 `mimo-v2.6-pro`（`AGENT_MEMORY_SUMMARY_MODEL`）。
 - **触发与保留窗口改为 token 占用驱动（2026-11-24 修订）**：消息条数是坏的压力表——工具会话一条结果上万 token，20 条就爆窗；闲聊 50 条短消息才几千 token，却按条数误触发。前置工作先在每轮 assistant 消息上持久化了上游实测的 `usage`（`session_messages.token_usage`），本次把压缩触发与折叠几何都换成 token：① 触发阈值 `maxTokens`（默认 500000）——占用取最近一条 assistant 消息实测的 `usage.promptTokens`（该次调用真实携带的上下文），无实测值退回 `estimateTokens` 文本估算（宽字符 1 token/字、其余 4 字符/token、图片 850 token/张，仅作压力表，不是分词器）；② 保留窗口改 `keepTokens` 预算（默认 4096）——从尾部往回收到预算为止（最新一条独超预算也保留），再按 user 轮边界回退。**保留窗口必须一起改成 token**：若触发按 token、窗口按条数，折叠后 tail 仍超阈值且「无可折叠内容」（`tailStartInTurns <= 0`），压缩器陷入空转。配置项 `AGENT_MEMORY_MAX_MESSAGES`/`AGENT_MEMORY_KEEP_MESSAGES` 随之替换为 `AGENT_MEMORY_MAX_TOKENS`/`AGENT_MEMORY_KEEP_TOKENS`，校验改为 `keepTokens >= 1` 且 `maxTokens > keepTokens`。成功日志改为 `context N msgs/~X tok -> M msgs/~Y tok`。
 - **两级压缩阶梯：先工具调用摘要、再对话折叠（2026-11-25 修订）**：阈值一到就把整段对话折进摘要是过重的第一档——token 压力的大头是 tool dump（web_search 单条近 8000 字符），而对话轮次才是最不该丢的。改为阶梯：① **阶段一（工具调用摘要）**——context 内每条超过 `DIGEST_FLOOR_CHARS=600` 的 `tool` 结果经一次 LLM 摘要（按 `toolCallId` 输出 JSON 数组、每条摘要上限 `MAX_DIGEST_CHARS=400`），**原地替换 content、保留 `toolCallId`**（请求里的 tool_call 配对仍然成立）；对话轮次原样不动。② 若此时估算占用已 ≤ `maxTokens`，**就此停止**；③ **阶段二（对话折叠）**——原折叠逻辑只在工具摘要不够时才跑。关键取舍：(a) 用户选定 LLM 摘要而非机械截断（保路径/数字/报错等精确值），范围为 context 内**全部**工具结果（含 keep 窗口内的）；(b) 600 字符门槛——短结果缩不动、加上前缀反而变大，阈值下不值得打 LLM，也使既有小工具用例行为逐字节不变；(c) **这是「原文轮次永不删除」不变量的唯一例外**：tool 结果是数据 dump 不是对话，`/history` 与历史 API 本就不展示 tool 行，原文被摘要替换可接受；user/assistant 永不动；(d) 摘要输入同样有界——每条原始结果截到 `MAX_DIGEST_INPUT_CHARS=8000`、按 `DIGEST_BATCH_COUNT=24` 条/`DIGEST_BATCH_CHARS=64k` 字符分批打多次调用，不重蹈 2026-11-20 无界输入的覆辙；(e) 输出用 JSON 数组按 `toolCallId` 映射（Gson 解析，容忍围栏/前后废话），漏掉的 id 保持原文、不可解析整体放弃——宁可不压也不误伤。阶段一原地改写后，实测 `usage.promptTokens` 描述的是**上一次**请求、立刻过期，拿它判断「是否降到阈值下」永远为否、阶梯形同虚设——门槛判断改用 `stillOverThreshold()`（`estimateContextTokens` 文本估算），误差由下一轮实测自愈。折叠 prompt 里已摘要的 tool 结果**整条放行**（≤408 字符、有界且密，正是摘要者该读的），原始 dump 仍截 240。失败语义延续「压缩永不阻断」：摘要调用失败/返回不可解析 → tool 原文不动、直接落进阶段二（退化为旧行为）。web 侧两级各自 prepare（锁内）→ summarize（锁外）→ apply + `replaceMessages` 全量持久化（digest 是原地改写内容，append-only 表达不了）。新指令文件 `tool-digest-instruction.txt`（JSON 输出纪律 + 精确值逐字保留），与 `summarize-instruction.txt` 同样可独立调优。
+- **fold 请求与摘要截断再收界（2026-12-07 修订）**：独立复审发现四个问题，一次修掉。① **fold 请求总量无界**——11-20 只封了单轮（2000/240 字符），`[Older turns]` 的轮数不设限，单次折叠输入约 `maxTokens - keepTokens` 个 token 的轮次、随 `maxTokens` 线性放大；digest 阶段有 24 条/64k 分批，fold 没有对等物。改为 `FOLD_INPUT_CHARS=64000`（渲染后字符）封顶：只折最旧切片、剩余留待后续（每轮压缩折一段，尾部自然收敛，触发阈值不降就不缺折叠机会）；run 不拆——预算落 run 中间先回退、回退到 0 则前滚整段折，单 run 略超有界可接受。② **`toolCalls.arguments()` 无界进摘要输入**——`summarizePrompt` 对 `content` 有界、对 arguments 原样拼入，写文件/Office 类工具的 arguments 可带全文，一条即撑爆请求（11-20 同类问题漏网；`messageTokens` 早把 arguments 计入触发估算，输入侧漏了）。补 `MAX_TOOL_ARGS_CHARS=400`。③ **摘要机械截断方向反了**——`truncate` 保头砍尾，而摘要是「时间序问题清单在前、未决收尾」，超预算被砍的恰是最新的诉求；且指令同时要求「每问不丢」（线性增长）与「守住预算」，长会话必撞车。改为 `truncateSummary`（保首行标题 + 结尾段、中段打 `… [truncated]` 标记），指令改为「预算不足先淘汰最旧清单项，最新问题/目标/未决永不淘汰」并告知截断保尾。④ **压缩成功日志丢 session 归因**——异步拆分后 `apply`/`applyToolDigest` 硬编码 `logPrefix(null)`，web 多用户下 INFO 行无法归属会话（偏离 S2.8 口径）。`prepare`/`apply`/`applyToolDigest` 显式增加 `context` 参数（与 `maybeCompress` 同约定），web 传 `session=<id>`。顺带修正 S2.5 表 `max-tokens` 默认值漂移（500000→32000，2164092 起生效）。窄测试：`MemoryCompressorTest` 53 绿（新增 fold 预算/整 run 前滚/args 截断/截断保尾 5 例）、`ChatServiceTest` 13 绿。

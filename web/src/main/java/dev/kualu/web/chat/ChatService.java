@@ -550,7 +550,8 @@ public class ChatService {
             }
             boolean applied;
             synchronized (session.memory()) {
-                applied = compressor.applyToolDigest(session.memory(), plan, digests);
+                applied = compressor.applyToolDigest(session.memory(), plan, digests,
+                        "session=" + session.id());
                 if (applied) {
                     // Digests rewrite message contents in place: append-only
                     // persistence cannot express that, so rewrite the full list.
@@ -573,7 +574,7 @@ public class ChatService {
     private int runFold(Session session) {
         MemoryCompressor.FoldPlan plan;
         synchronized (session.memory()) {
-            plan = compressor.prepare(session.memory());
+            plan = compressor.prepare(session.memory(), "session=" + session.id());
         }
         if (plan == null) {
             return 0;
@@ -581,7 +582,7 @@ public class ChatService {
         String summary = compressor.summarize(plan);
         boolean fired;
         synchronized (session.memory()) {
-            fired = compressor.apply(session.memory(), plan, summary);
+            fired = compressor.apply(session.memory(), plan, summary, "session=" + session.id());
             if (fired) {
                 // The fold marker moved mid-history: positional appends are
                 // invalid now, so this persists the full reshuffled list.
