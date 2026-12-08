@@ -9,8 +9,10 @@ summary alone.
 
 Preserve:
 - an ordered list of every question and request the user asked, each as
-  one faithful line in the user's own wording; never drop, merge, or
-  invent items, including casual chat
+  one faithful line in the user's own wording; never invent items,
+  including casual chat. When the character budget forces cuts, drop or
+  merge the oldest list items first — never the latest questions, the
+  current goal, or anything still open
 - the user's current goal and constraints
 - key decisions and the reasons behind them
 - concrete facts worth recalling later: names, places, times, file paths,
@@ -33,4 +35,6 @@ Write in the same language as the conversation. Be dense and specific;
 drop pleasantries and repetition. Output only the summary text — no preamble.
 
 The request states a character budget; stay within it. Overlong output is
-truncated, so keep only what later turns need to continue the work.
+truncated keeping its opening heading and its closing part, so end with
+what later turns need to continue the work: the current goal, the latest
+questions, and the open items.

@@ -89,6 +89,17 @@ public final class MemoryCompressor {
     static final int DIGEST_BATCH_COUNT = 24;
     static final int DIGEST_BATCH_CHARS = 64000;
 
+    /**
+     * Fold-stage limits. {@link #FOLD_INPUT_CHARS} caps the rendered size of the
+     * turns one fold request may carry, so a single summarisation call is bounded
+     * no matter how far {@code maxTokens} is raised: the fold absorbs the oldest
+     * slice of the drop region that fits and the remainder stays verbatim for a
+     * later pass. {@link #MAX_TOOL_ARGS_CHARS} bounds one tool call's arguments
+     * in that request — arguments may carry whole file bodies.
+     */
+    static final int FOLD_INPUT_CHARS = 64000;
+    static final int MAX_TOOL_ARGS_CHARS = 400;
+
     /** Rough token weight of one image in a vision turn (a typical VLM tile count). */
     static final int IMAGE_TOKENS = 850;
 
@@ -225,8 +236,10 @@ public final class MemoryCompressor {
     /**
      * Computes the fold plan (cut point, summarisation request) without calling
      * the model. Returns {@code null} when there is nothing to fold.
+     *
+     * @param context log correlation label, as on {@link #maybeCompress}
      */
-    public FoldPlan prepare(ConversationMemory memory) {
+    public FoldPlan prepare(ConversationMemory memory, String context) {
         Objects.requireNonNull(memory, "memory");
         List<ChatMessage> all = memory.messages();
         int systemIndex = !all.isEmpty() && isSystem(all.get(0)) && !isSummary(all.get(0)) ? 0 : -1;
@@ -255,9 +268,40 @@ public final class MemoryCompressor {
         }
         if (tailStartInTurns <= 0) {
             boolean startsAtUser = !tail.isEmpty() && "user".equals(tail.get(0).role());
-            log.debug("{} skipped: {} (size {})", logPrefix(null),
+            log.debug("{} skipped: {} (size {})", logPrefix(context),
                     startsAtUser ? "nothing older to fold" : "no user-turn cut point", all.size());
             return null;
+        }
+
+        // The summarisation request is bounded independently of maxTokens: fold
+        // only the oldest slice of the drop region that fits FOLD_INPUT_CHARS of
+        // rendered turns, leaving the remainder verbatim for a later pass. The
+        // cut keeps the user-turn alignment from above; when the budget lands
+        // inside a run it rolls back to the run's start, and forward to the next
+        // user turn when that would fold nothing — one oversized run may overshoot
+        // the budget, but a run is never split.
+        int budgetFit = 0;
+        int foldChars = 0;
+        while (budgetFit < tailStartInTurns) {
+            int cost = renderTurn(tail.get(budgetFit)).length();
+            if (budgetFit > 0 && foldChars + cost > FOLD_INPUT_CHARS) {
+                break;
+            }
+            foldChars += cost;
+            budgetFit++;
+        }
+        if (budgetFit < tailStartInTurns) {
+            int cut = budgetFit;
+            while (cut > 0 && !"user".equals(tail.get(cut).role())) {
+                cut--;
+            }
+            if (cut == 0) {
+                cut = budgetFit;
+                while (cut < tailStartInTurns && !"user".equals(tail.get(cut).role())) {
+                    cut++;
+                }
+            }
+            tailStartInTurns = cut;
         }
 
         String previousSummary = summaryIndex >= 0
@@ -291,20 +335,22 @@ public final class MemoryCompressor {
      * Folds {@code plan} into the memory with {@code summaryBody} as the new
      * summary. Returns {@code false} (history untouched) when the memory no
      * longer matches the plan — e.g. a concurrent fold already moved the marker.
+     *
+     * @param context log correlation label, as on {@link #maybeCompress}
      */
-    public boolean apply(ConversationMemory memory, FoldPlan plan, String summaryBody) {
+    public boolean apply(ConversationMemory memory, FoldPlan plan, String summaryBody, String context) {
         List<ChatMessage> all = memory.messages();
         if (summaryBody == null || summaryBody.isBlank()) {
             return false;
         }
         if (all.size() < plan.tailStartIndex() || lastSummaryIndex(all) != plan.summaryIndex()) {
-            log.debug("{}: apply skipped, history moved under the plan (size {})", logPrefix(null), all.size());
+            log.debug("{}: apply skipped, history moved under the plan (size {})", logPrefix(context), all.size());
             return false;
         }
         if (summaryBody.length() > maxSummaryChars) {
             log.debug("{}: summary truncated to {} chars (was {})",
-                    logPrefix(null), maxSummaryChars, summaryBody.length());
-            summaryBody = truncate(summaryBody, maxSummaryChars);
+                    logPrefix(context), maxSummaryChars, summaryBody.length());
+            summaryBody = truncateSummary(summaryBody, maxSummaryChars);
         }
 
         List<ChatMessage> rebuilt = new ArrayList<>(all.size() + 1);
@@ -321,7 +367,7 @@ public final class MemoryCompressor {
                 : (!all.isEmpty() && isSystem(all.get(0)) && !isSummary(all.get(0)) ? 1 : 0);
         int folded = plan.tailStartIndex() - foldStart;
         log.info("{}: context {} msgs/~{} tok -> {} msgs/~{} tok (folded {} turns, summary {} chars, input {} chars)",
-                logPrefix(null), contextSize(all), estimateContextTokens(all),
+                logPrefix(context), contextSize(all), estimateContextTokens(all),
                 contextSize(rebuilt), estimateContextTokens(rebuilt), folded, summaryBody.length(),
                 requestChars(plan));
         return true;
@@ -414,8 +460,11 @@ public final class MemoryCompressor {
      * Replaces each matching raw tool result with its digest, keeping the
      * {@code toolCallId} so the tool-call pairing in the request stays valid.
      * Returns {@code false} (history untouched) when no digest matched.
+     *
+     * @param context log correlation label, as on {@link #maybeCompress}
      */
-    public boolean applyToolDigest(ConversationMemory memory, ToolDigestPlan plan, Map<String, String> digests) {
+    public boolean applyToolDigest(ConversationMemory memory, ToolDigestPlan plan, Map<String, String> digests,
+            String context) {
         List<ChatMessage> all = memory.messages();
         if (digests == null || digests.isEmpty()) {
             return false;
@@ -448,7 +497,7 @@ public final class MemoryCompressor {
         }
         memory.replaceAll(rebuilt);
         log.info("{}: tool digest applied to {} result(s) ({} -> {} chars, {} batches)",
-                logPrefix(null), digested, beforeChars, afterChars, plan.batches().size());
+                logPrefix(context), digested, beforeChars, afterChars, plan.batches().size());
         return true;
     }
 
@@ -482,7 +531,7 @@ public final class MemoryCompressor {
                     return true;
                 }
             }
-            FoldPlan plan = prepare(memory);
+            FoldPlan plan = prepare(memory, context);
             if (plan == null) {
                 return fired;
             }
@@ -503,7 +552,7 @@ public final class MemoryCompressor {
                         logPrefix(context), memory.messages().size());
                 return fired;
             }
-            boolean folded = apply(memory, plan, summaryBody);
+            boolean folded = apply(memory, plan, summaryBody, context);
             if (folded) {
                 fired = true;
                 writtenChars += Math.min(summaryBody.length(), maxSummaryChars);
@@ -534,7 +583,7 @@ public final class MemoryCompressor {
                         logPrefix(context), memory.messages().size());
                 return 0;
             }
-            if (!applyToolDigest(memory, plan, digests)) {
+            if (!applyToolDigest(memory, plan, digests, context)) {
                 return 0;
             }
             log.info("{}: tool-digest call {} ms", logPrefix(context), elapsedMs);
@@ -650,13 +699,54 @@ public final class MemoryCompressor {
         return ChatMessage.system(SUMMARY_PREFIX + summaryBody);
     }
 
-    /** Caps the summary body at {@code maxChars} without splitting a surrogate pair. */
+    /** Caps a digest body at {@code maxChars} without splitting a surrogate pair. */
     private static String truncate(String text, int maxChars) {
         int cut = maxChars;
         if (cut > 0 && Character.isHighSurrogate(text.charAt(cut - 1))) {
             cut--;
         }
         return text.substring(0, cut);
+    }
+
+    /**
+     * Caps the summary body at {@code maxChars}, keeping the opening heading and
+     * the closing tail: the tail carries the newest questions and the open items,
+     * the heading anchors the summary. End-truncation ({@link #truncate}) would
+     * drop exactly what later turns need most.
+     */
+    static String truncateSummary(String text, int maxChars) {
+        if (text.length() <= maxChars) {
+            return text;
+        }
+        String head = "";
+        String body = text;
+        int nl = text.indexOf('\n');
+        if (nl >= 0 && text.stripLeading().startsWith("#")) {
+            head = text.substring(0, nl + 1);
+            body = text.substring(nl + 1);
+        }
+        String marker = "… [truncated]";
+        int tailBudget = maxChars - head.length() - marker.length();
+        if (tailBudget <= 0) {
+            // No room for the heading and the marker: keep the tail of everything.
+            return tailSuffix(text, maxChars);
+        }
+        return head + marker + tailSuffix(body, tailBudget);
+    }
+
+    /** The last {@code maxChars} characters of {@code text}, surrogate-pair safe. */
+    private static String tailSuffix(String text, int maxChars) {
+        if (maxChars <= 0) {
+            return "";
+        }
+        int start = text.length() - maxChars;
+        if (start <= 0) {
+            return text;
+        }
+        if (Character.isLowSurrogate(text.charAt(start))) {
+            start++;
+        }
+        return text.substring(start);
     }
 
     /**
@@ -692,6 +782,29 @@ public final class MemoryCompressor {
         return text.substring(nl + 1).stripLeading();
     }
 
+    /** One turn's rendered line in the summarisation request. Visible for tests. */
+    static String renderTurn(ChatMessage turn) {
+        // Raw tool dumps go through hard; already-digested results are bounded
+        // and dense — exactly what the summariser should read whole.
+        boolean digestedTool = "tool".equals(turn.role()) && isToolDigest(turn.content());
+        int cap = "tool".equals(turn.role()) && !digestedTool ? MAX_TOOL_CHARS : MAX_TURN_CHARS;
+        StringBuilder sb = new StringBuilder();
+        sb.append(turn.role()).append(": ").append(abbreviate(turn.content(), cap));
+        if (turn.images() != null && !turn.images().isEmpty()) {
+            sb.append("（附图 ").append(turn.images().size()).append(" 张）");
+        }
+        if (turn.toolCallId() != null) {
+            sb.append(" (toolCallId=").append(turn.toolCallId()).append(')');
+        }
+        if (turn.toolCalls() != null) {
+            for (ToolCall call : turn.toolCalls()) {
+                sb.append(" (tool call ").append(call.name())
+                        .append(": ").append(abbreviate(call.arguments(), MAX_TOOL_ARGS_CHARS)).append(')');
+            }
+        }
+        return sb.toString();
+    }
+
     /** Builds the summarisation request body. Visible for tests. */
     static String summarizePrompt(String previousSummary, List<ChatMessage> turns) {
         StringBuilder sb = new StringBuilder();
@@ -699,24 +812,7 @@ public final class MemoryCompressor {
         sb.append(previousSummary == null || previousSummary.isBlank() ? "(none)" : previousSummary);
         sb.append("\n\n[Older turns]\n");
         for (ChatMessage turn : turns) {
-            // Raw tool dumps go through hard; already-digested results are bounded
-            // and dense — exactly what the summariser should read whole.
-            boolean digestedTool = "tool".equals(turn.role()) && isToolDigest(turn.content());
-            int cap = "tool".equals(turn.role()) && !digestedTool ? MAX_TOOL_CHARS : MAX_TURN_CHARS;
-            sb.append(turn.role()).append(": ").append(abbreviate(turn.content(), cap));
-            if (turn.images() != null && !turn.images().isEmpty()) {
-                sb.append("（附图 ").append(turn.images().size()).append(" 张）");
-            }
-            if (turn.toolCallId() != null) {
-                sb.append(" (toolCallId=").append(turn.toolCallId()).append(')');
-            }
-            if (turn.toolCalls() != null) {
-                for (ToolCall call : turn.toolCalls()) {
-                    sb.append(" (tool call ").append(call.name())
-                            .append(": ").append(call.arguments()).append(')');
-                }
-            }
-            sb.append('\n');
+            sb.append(renderTurn(turn)).append('\n');
         }
         return sb.toString();
     }

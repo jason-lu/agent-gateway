@@ -385,6 +385,18 @@ class MemoryCompressorTest {
     }
 
     @Test
+    void summarizePrompt_abbreviatesToolCallArguments() {
+        String args = "c".repeat(2000);
+        String prompt = MemoryCompressor.summarizePrompt(null, List.of(
+                ChatMessage.assistantToolCalls("", List.of(new ToolCall("call_2", "exec", args)))));
+
+        assertTrue(prompt.contains("(tool call exec: " + "c".repeat(MemoryCompressor.MAX_TOOL_ARGS_CHARS)),
+                "arguments are cut to MAX_TOOL_ARGS_CHARS with a marker");
+        assertTrue(prompt.contains("… [truncated "));
+        assertFalse(prompt.contains(args), "the full argument body must not be sent");
+    }
+
+    @Test
     void incremental_previousSummaryHeadingIsNotStacked() {
         StubLlm llm = new StubLlm();
         llm.replies = List.of("# 摘要\nFIRST-SUMMARY", "SECOND-SUMMARY");
@@ -471,11 +483,11 @@ class MemoryCompressorTest {
         MemoryCompressor compressor = new MemoryCompressor(llm, 6, 2, null, 4000);
         ConversationMemory memory = conversation(4, "sys");
 
-        MemoryCompressor.FoldPlan plan = compressor.prepare(memory);
+        MemoryCompressor.FoldPlan plan = compressor.prepare(memory, "test");
         assertTrue(llm.calls.isEmpty(), "prepare must not call the model");
         assertEquals(7, plan.tailStartIndex());
 
-        assertTrue(compressor.apply(memory, plan, "FOLDED-SUMMARY"));
+        assertTrue(compressor.apply(memory, plan, "FOLDED-SUMMARY", "test"));
         assertEquals("【历史对话摘要】FOLDED-SUMMARY", memory.context().get(1).content());
         assertEquals(10, memory.messages().size(), "raw turns survive the fold");
     }
@@ -486,11 +498,11 @@ class MemoryCompressorTest {
         MemoryCompressor compressor = new MemoryCompressor(llm, 6, 2, null, 4000);
         ConversationMemory memory = conversation(4, "sys");
 
-        MemoryCompressor.FoldPlan plan = compressor.prepare(memory);
+        MemoryCompressor.FoldPlan plan = compressor.prepare(memory, "test");
         memory.addUser("late-question");
         memory.addAssistant("late-answer");
 
-        assertTrue(compressor.apply(memory, plan, "FOLDED-SUMMARY"));
+        assertTrue(compressor.apply(memory, plan, "FOLDED-SUMMARY", "test"));
         List<ChatMessage> all = memory.messages();
         assertEquals("late-answer", all.get(all.size() - 1).content());
         assertTrue(memory.context().stream()
@@ -503,16 +515,16 @@ class MemoryCompressorTest {
         MemoryCompressor compressor = new MemoryCompressor(llm, 6, 2, null, 4000);
         ConversationMemory memory = conversation(4, "sys");
 
-        MemoryCompressor.FoldPlan plan = compressor.prepare(memory);
+        MemoryCompressor.FoldPlan plan = compressor.prepare(memory, "test");
         List<ChatMessage> withForeignMarker = new ArrayList<>(memory.messages());
         withForeignMarker.add(ChatMessage.system(MemoryCompressor.SUMMARY_PREFIX + "other"));
         memory.replaceAll(withForeignMarker);
 
-        assertFalse(compressor.apply(memory, plan, "FOLDED-SUMMARY"));
+        assertFalse(compressor.apply(memory, plan, "FOLDED-SUMMARY", "test"));
     }
 
     @Test
-    void summaryAboveCharBudget_isTruncated() {
+    void summaryAboveCharBudget_keepsTheTailNotTheHead() {
         StubLlm llm = new StubLlm();
         llm.replies = List.of("0123456789".repeat(20));
         MemoryCompressor compressor = new MemoryCompressor(llm, 6, 2, null, 25);
@@ -523,7 +535,9 @@ class MemoryCompressorTest {
         String summary = memory.context().get(1).content()
                 .substring(MemoryCompressor.SUMMARY_PREFIX.length());
         assertEquals(25, summary.length());
-        assertEquals("0123456789012345678901234", summary);
+        assertTrue(summary.contains("[truncated]"), "the cut is marked");
+        assertTrue(summary.endsWith("890123456789"),
+                "the closing tail survives — it carries the newest questions and the open items");
     }
 
     @Test
@@ -538,6 +552,74 @@ class MemoryCompressorTest {
         String summary = memory.context().get(1).content()
                 .substring(MemoryCompressor.SUMMARY_PREFIX.length());
         assertEquals(25, summary.length());
+    }
+
+    @Test
+    void truncateSummary_keepsHeadingAndTail() {
+        String body = "# 摘要\n" + "old-question\n".repeat(10) + "END-OPEN-ITEMS";
+        String out = MemoryCompressor.truncateSummary(body, 60);
+
+        assertTrue(out.startsWith("# 摘要\n"), "the anchor heading survives");
+        assertTrue(out.endsWith("END-OPEN-ITEMS"), "the open items survive");
+        assertTrue(out.contains("[truncated]"));
+        assertEquals(60, out.length());
+    }
+
+    @Test
+    void truncateSummary_belowBudget_keepsIntact() {
+        String body = "# 摘要\nsmall";
+        assertEquals(body, MemoryCompressor.truncateSummary(body, 100));
+    }
+
+    @Test
+    void foldRequest_isCappedByTheInputBudget() {
+        ConversationMemory memory = new ConversationMemory();
+        memory.addSystem("sys");
+        for (int i = 0; i < 40; i++) {
+            memory.addUser("u" + i + "x".repeat(2000));
+            memory.addAssistant("a" + i + "y".repeat(2000));
+        }
+        StubLlm llm = new StubLlm();
+        MemoryCompressor compressor = new MemoryCompressor(llm, 5000, 100, null, 4000);
+
+        assertTrue(compressor.maybeCompress(memory, "test"));
+
+        String payload = llm.userPayloads.get(0);
+        assertTrue(payload.length() <= MemoryCompressor.FOLD_INPUT_CHARS + 200,
+                "one fold request stays within FOLD_INPUT_CHARS (" + payload.length() + " chars)");
+        List<ChatMessage> context = memory.context();
+        assertTrue(context.stream().noneMatch(m -> m.content().startsWith("u0x")),
+                "the oldest turns are the ones folded away");
+        assertTrue(context.stream().anyMatch(m -> m.content().startsWith("u20x")),
+                "turns past the input budget stay verbatim for a later pass");
+        assertTrue(context.stream().anyMatch(m -> m.content().startsWith("a39y")),
+                "the newest turn is kept");
+    }
+
+    @Test
+    void foldBudget_landingInsideARun_foldsTheWholeRunInstead() {
+        ConversationMemory memory = new ConversationMemory();
+        memory.addSystem("sys");
+        // One fat run — a question plus a long assistant chain — far over the fold
+        // input budget, then a second run.
+        memory.addUser("u0" + "x".repeat(2000));
+        for (int i = 0; i < 33; i++) {
+            memory.addAssistant("a" + i + "y".repeat(2000));
+        }
+        memory.addUser("u1" + "x".repeat(2000));
+        memory.addAssistant("a1" + "y".repeat(2000));
+
+        StubLlm llm = new StubLlm();
+        MemoryCompressor compressor = new MemoryCompressor(llm, 5000, 100, null, 4000);
+
+        assertTrue(compressor.maybeCompress(memory, "test"));
+
+        String payload = llm.userPayloads.get(0);
+        assertTrue(payload.length() > MemoryCompressor.FOLD_INPUT_CHARS,
+                "one run may overshoot the budget rather than be split");
+        List<ChatMessage> context = memory.context();
+        assertEquals("u1" + "x".repeat(2000), context.get(2).content(),
+                "the tail starts at the next user turn — the run is folded whole, never split");
     }
 
     @Test
