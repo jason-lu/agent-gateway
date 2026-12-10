@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -69,12 +70,67 @@ class ChatServiceStreamTest {
                 List.of(), emptyMcpProvider(), emptyUserMcpProvider(), testMetrics(), disabledModeration(), Runnable::run);
 
         List<String> deltas = new ArrayList<>();
-        String reply = service.chatStream(session, "hi", null, null, null, deltas::add);
+        String reply = service.chatStream(session, "hi", null, null, null, deltas::add, null);
 
         assertEquals("Hello", reply);
         assertEquals(List.of("Hel", "lo"), deltas);
         assertEquals(2, session.messageCount());
         assertEquals(2, store.find("ada", session.id()).orElseThrow().messageCount());
+    }
+
+    @Test
+    void chatStreamForwardsToolLifecycleEvents() {
+        LlmClient client = mock(LlmClient.class);
+        var rounds = new AtomicInteger();
+        when(client.completeStream(anyList(), anyList(), any())).thenAnswer(invocation -> {
+            if (rounds.getAndIncrement() == 0) {
+                return new dev.kualu.llm.AssistantTurn("",
+                        List.of(new dev.kualu.llm.ToolCall("call_1", "mytool", "{\"q\":1}")));
+            }
+            return new dev.kualu.llm.AssistantTurn("done", List.of());
+        });
+
+        dev.kualu.llm.AgentTool tool = new dev.kualu.llm.AgentTool() {
+            @Override
+            public String name() {
+                return "mytool";
+            }
+
+            @Override
+            public String description() {
+                return "test tool";
+            }
+
+            @Override
+            public String parametersJson() {
+                return "{}";
+            }
+
+            @Override
+            public String execute(String argumentsJson) {
+                return "ok:" + argumentsJson;
+            }
+        };
+
+        InMemorySessionStore store = new InMemorySessionStore();
+        Session session = store.create("ada", null);
+        ChatService service = new ChatService(
+                store, llmSettings(client), emptyCompressorProvider(),
+                List.of(tool), emptyMcpProvider(), emptyUserMcpProvider(), testMetrics(), disabledModeration(),
+                Runnable::run);
+
+        List<dev.kualu.llm.ToolEvent> events = new ArrayList<>();
+        String reply = service.chatStream(session, "hi", null, null, null, d -> { }, events::add);
+
+        assertEquals("done", reply);
+        assertEquals(2, events.size());
+        assertEquals(dev.kualu.llm.ToolEvent.Phase.START, events.get(0).phase());
+        assertEquals("mytool", events.get(0).name());
+        assertEquals("call_1", events.get(0).callId());
+        assertEquals("{\"q\":1}", events.get(0).argumentsJson());
+        assertEquals(dev.kualu.llm.ToolEvent.Phase.END, events.get(1).phase());
+        assertEquals("ok:{\"q\":1}", events.get(1).result());
+        assertFalse(events.get(1).error());
     }
 
     @Test
@@ -99,7 +155,7 @@ class ChatServiceStreamTest {
                 List.of(), emptyMcpProvider(), emptyUserMcpProvider(), testMetrics(), flagModeration(), Runnable::run);
 
         List<String> deltas = new ArrayList<>();
-        service.chatStream(session, "hi", null, null, null, deltas::add);
+        service.chatStream(session, "hi", null, null, null, deltas::add, null);
 
         assertEquals(List.of("第一句还没结束", "。第二句！"), deltas);
     }
@@ -152,7 +208,7 @@ class ChatServiceStreamTest {
                     if (delta.equals("lo")) {
                         throw new IllegalStateException("SSE send failed");
                     }
-                }));
+                }, null));
         assertEquals("SSE send failed", thrown.getMessage());
 
         // The turn survives with the reply produced up to the cut, in the store too.

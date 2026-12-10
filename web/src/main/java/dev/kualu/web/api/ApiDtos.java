@@ -218,6 +218,15 @@ public final class ApiDtos {
     public record SseError(String message) {
     }
 
+    /**
+     * SSE {@code tool} event: one tool call started or finished while streaming.
+     * {@code phase} is {@code start} or {@code end}; {@code arguments} is present
+     * on both, {@code result}/{@code error} only on {@code end}. Payloads are
+     * truncated for display — the full text lives in the session memory.
+     */
+    public record SseTool(String id, String name, String phase, String arguments, String result, Boolean error) {
+    }
+
     /** SSE {@code moderation} event: a finding intercepted the stream. */
     public record SseModeration(String action, String category, String direction) {
     }
