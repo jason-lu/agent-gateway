@@ -11,6 +11,8 @@ import dev.kualu.web.api.ApiDtos.SseDelta;
 import dev.kualu.web.api.ApiDtos.SseDone;
 import dev.kualu.web.api.ApiDtos.SseError;
 import dev.kualu.web.api.ApiDtos.SseModeration;
+import dev.kualu.web.api.ApiDtos.SseTool;
+import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.metrics.TurnTimings;
 import dev.kualu.web.chat.ChatService;
 import dev.kualu.web.chat.LlmNotConfiguredException;
@@ -63,6 +65,13 @@ public class SessionController {
      * rather than silently truncated.
      */
     private static final int MAX_CONTENT_CHARS = 8_000;
+
+    /**
+     * Per-field cap for live {@code tool} events. These are display hints, not
+     * the record of the call — a web_search dump would dwarf the SSE stream — so
+     * both arguments and result are clipped here with a visible marker.
+     */
+    private static final int MAX_TOOL_EVENT_CHARS = 4_000;
 
     private final SessionStore sessionStore;
     private final ChatService chatService;
@@ -262,6 +271,12 @@ public class SessionController {
                     } catch (Exception ex) {
                         throw new IllegalStateException("SSE send failed", ex);
                     }
+                }, tool -> {
+                    try {
+                        emitter.send(SseEmitter.event().name("tool").data(toSseTool(tool)));
+                    } catch (Exception ex) {
+                        throw new IllegalStateException("SSE send failed", ex);
+                    }
                 });
                 emitter.send(SseEmitter.event().name("done").data(new SseDone(reply, timings.tokenUsage())));
                 emitter.complete();
@@ -317,6 +332,24 @@ public class SessionController {
 
     private Session requireSession(String username, String id) {
         return sessionStore.find(username, id).orElseThrow(SessionNotFoundException::new);
+    }
+
+    /** One loop {@link ToolEvent} as a display-bounded SSE payload. */
+    private static SseTool toSseTool(ToolEvent event) {
+        return new SseTool(
+                event.callId(),
+                event.name(),
+                event.phase() == ToolEvent.Phase.START ? "start" : "end",
+                clip(event.argumentsJson()),
+                clip(event.result()),
+                event.phase() == ToolEvent.Phase.END ? event.error() : null);
+    }
+
+    private static String clip(String text) {
+        if (text == null || text.length() <= MAX_TOOL_EVENT_CHARS) {
+            return text;
+        }
+        return text.substring(0, MAX_TOOL_EVENT_CHARS) + "…（已截断）";
     }
 
     private static SessionResponse toResponse(Session session) {

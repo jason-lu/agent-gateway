@@ -3,6 +3,7 @@ package dev.kualu.web.chat;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.TokenUsage;
+import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.LlmException;
@@ -244,7 +245,7 @@ public class ChatService {
     }
 
     public String chatStream(Session session, String content, List<String> images, String providerId, String model,
-            Consumer<String> onDelta) {
+            Consumer<String> onDelta, Consumer<ToolEvent> onTool) {
         LlmClient client = requireLlm(session.owner(), providerId, model);
         // See chat(): the inline compressor rebinds the thread-local, not this reference.
         TurnTimings collector = TurnTimings.current();
@@ -257,7 +258,10 @@ public class ChatService {
                     : null;
             Consumer<String> sink = gate != null ? gate : onDelta;
             try {
-                String reply = toolLoop(session.owner(), client, effective).run(session.memory(), effective, images, sink);
+                // Tool events are loop metadata, not model text: they bypass the
+                // moderation segment gate and reach the caller unchanged.
+                String reply = toolLoop(session.owner(), client, effective)
+                        .run(session.memory(), effective, images, sink, onTool);
                 if (gate != null) {
                     gate.finish();
                 }

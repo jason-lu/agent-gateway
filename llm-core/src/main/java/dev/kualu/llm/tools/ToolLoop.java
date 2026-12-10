@@ -5,6 +5,7 @@ import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.ToolCall;
+import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.memory.ConversationMemory;
@@ -133,7 +134,7 @@ public final class ToolLoop {
      * said across tool rounds) is returned.
      */
     public String run(ConversationMemory memory, String userContent) {
-        return runTurn(memory, ChatMessage.user(userContent), null, false);
+        return runTurn(memory, ChatMessage.user(userContent), null, false, null);
     }
 
     /**
@@ -142,7 +143,7 @@ public final class ToolLoop {
      * rounds) is returned.
      */
     public String run(ConversationMemory memory, String userContent, Consumer<String> onDelta) {
-        return runTurn(memory, ChatMessage.user(userContent), Objects.requireNonNull(onDelta, "onDelta"), true);
+        return runTurn(memory, ChatMessage.user(userContent), Objects.requireNonNull(onDelta, "onDelta"), true, null);
     }
 
     /**
@@ -150,7 +151,7 @@ public final class ToolLoop {
      * models) without streaming. {@code images} may be {@code null} or empty.
      */
     public String run(ConversationMemory memory, String userContent, List<String> images) {
-        return runTurn(memory, ChatMessage.user(userContent, images), null, false);
+        return runTurn(memory, ChatMessage.user(userContent, images), null, false, null);
     }
 
     /**
@@ -159,10 +160,23 @@ public final class ToolLoop {
      * {@code images} may be {@code null} or empty.
      */
     public String run(ConversationMemory memory, String userContent, List<String> images, Consumer<String> onDelta) {
-        return runTurn(memory, ChatMessage.user(userContent, images), Objects.requireNonNull(onDelta, "onDelta"), true);
+        return runTurn(memory, ChatMessage.user(userContent, images), Objects.requireNonNull(onDelta, "onDelta"), true,
+                null);
     }
 
-    private String runTurn(ConversationMemory memory, ChatMessage userTurn, Consumer<String> onDelta, boolean stream) {
+    /**
+     * Runs one user turn carrying images, streaming text deltas to {@code onDelta}
+     * and tool lifecycle events to {@code onTool} as they happen (both may be
+     * {@code null}). The reply text (everything the model said across tool rounds)
+     * is returned.
+     */
+    public String run(ConversationMemory memory, String userContent, List<String> images, Consumer<String> onDelta,
+            Consumer<ToolEvent> onTool) {
+        return runTurn(memory, ChatMessage.user(userContent, images), onDelta, true, onTool);
+    }
+
+    private String runTurn(ConversationMemory memory, ChatMessage userTurn, Consumer<String> onDelta, boolean stream,
+            Consumer<ToolEvent> onTool) {
         Objects.requireNonNull(memory, "memory");
         Objects.requireNonNull(userTurn, "userTurn");
         ToolSet toolSet = snapshot();
@@ -172,7 +186,7 @@ public final class ToolLoop {
         if (!toolSet.specs().isEmpty()) {
             // The policy leads the request whenever tools are on offer. It is
             // request-only — never stored, so history and folding are untouched.
-            payload.add(0, ChatMessage.system(TOOL_POLICY));
+            payload.addFirst(ChatMessage.system(TOOL_POLICY));
             insertAt = 1;
         }
         List<ChatMessage> preamble = requestPreamble.get();
@@ -212,9 +226,15 @@ public final class ToolLoop {
                 payload.add(assistant);
                 for (ToolCall call : turn.toolCalls()) {
                     long toolStart = System.nanoTime();
-                    String output = executeTool(toolSet, call);
+                    if (onTool != null) {
+                        onTool.accept(ToolEvent.start(call));
+                    }
+                    ToolOutput output = executeTool(toolSet, call);
                     TurnTimings.recordTool(call.name(), (System.nanoTime() - toolStart) / 1_000_000);
-                    ChatMessage result = ChatMessage.tool(output, call.id());
+                    if (onTool != null) {
+                        onTool.accept(ToolEvent.end(call, output.text(), output.error()));
+                    }
+                    ChatMessage result = ChatMessage.tool(output.text(), call.id());
                     turns.add(result);
                     payload.add(result);
                 }
@@ -274,18 +294,22 @@ public final class ToolLoop {
         return turn;
     }
 
+    /** What one tool call produced: the text fed back to the model, and whether it failed. */
+    private record ToolOutput(String text, boolean error) {
+    }
+
     /** Expected failures are returned as result text so the model can react; nothing escapes. */
-    private String executeTool(ToolSet toolSet, ToolCall call) {
+    private ToolOutput executeTool(ToolSet toolSet, ToolCall call) {
         AgentTool tool = toolSet.byName().get(call.name());
         if (tool == null) {
-            return "error: unknown tool '" + call.name() + "'";
+            return new ToolOutput("error: unknown tool '" + call.name() + "'", true);
         }
         try {
             String result = tool.execute(call.arguments());
-            return result == null ? "" : result;
+            return new ToolOutput(result == null ? "" : result, false);
         } catch (Exception ex) {
             String reason = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-            return "error: tool '" + call.name() + "' failed: " + reason;
+            return new ToolOutput("error: tool '" + call.name() + "' failed: " + reason, true);
         }
     }
 

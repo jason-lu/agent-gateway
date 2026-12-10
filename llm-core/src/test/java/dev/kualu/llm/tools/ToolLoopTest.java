@@ -6,6 +6,7 @@ import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.ToolCall;
+import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.client.LlmConfig;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -136,6 +138,53 @@ class ToolLoopTest {
         List<ChatMessage> secondRequest = llm.requests.get(1);
         assertEquals("assistant", secondRequest.get(2).role());
         assertEquals("tool", secondRequest.get(3).role());
+    }
+
+    @Test
+    void toolEventsReportStartEndAndErrorFlags() {
+        RecordingTool ok = new RecordingTool();
+        RecordingTool boom = new RecordingTool() {
+            @Override
+            public String name() {
+                return "boom";
+            }
+
+            @Override
+            public String execute(String argumentsJson) {
+                throw new IllegalStateException("kaput");
+            }
+        };
+        ScriptedLlm llm = new ScriptedLlm();
+        llm.replyWith("",
+                new ToolCall("call_ok", "exec", "{\"command\":\"ls\"}"),
+                new ToolCall("call_boom", "boom", "{}"),
+                new ToolCall("call_missing", "nope", "{}"));
+        llm.replyWith("done");
+        List<ToolEvent> events = new ArrayList<>();
+
+        String reply = new ToolLoop(llm, List.of(ok, boom))
+                .run(new ConversationMemory(), "go", List.of(), delta -> { }, events::add);
+
+        assertEquals("done", reply);
+        assertEquals(6, events.size());
+        assertEquals(ToolEvent.Phase.START, events.get(0).phase());
+        assertEquals("call_ok", events.get(0).callId());
+        assertEquals("exec", events.get(0).name());
+        assertEquals("{\"command\":\"ls\"}", events.get(0).argumentsJson());
+        assertNull(events.get(0).result());
+        assertEquals(ToolEvent.Phase.END, events.get(1).phase());
+        assertEquals("tool-output", events.get(1).result());
+        assertFalse(events.get(1).error());
+
+        assertEquals("call_boom", events.get(2).callId());
+        assertEquals(ToolEvent.Phase.END, events.get(3).phase());
+        assertTrue(events.get(3).error());
+        assertTrue(events.get(3).result().contains("kaput"));
+
+        assertEquals("call_missing", events.get(4).callId());
+        assertEquals(ToolEvent.Phase.END, events.get(5).phase());
+        assertTrue(events.get(5).error());
+        assertTrue(events.get(5).result().contains("unknown tool"));
     }
 
     @Test
