@@ -117,6 +117,9 @@ agent:
       default-timeout-seconds: ${AGENT_MCP_TIMEOUT:60}
       output-limit: ${AGENT_MCP_OUTPUT_LIMIT:3000}
       refresh-seconds: ${AGENT_MCP_REFRESH:300}
+      # MCP client stack: legacy (in-house) | agentscope (MCP Java SDK, spec S2.10 / P2.2).
+      # Independent of llm.runtime so each can be trialled and rolled back on its own.
+      runtime: ${AGENT_MCP_RUNTIME:legacy}
       servers: []
   asr:
     enabled: ${AGENT_ASR_ENABLED:true}
@@ -171,6 +174,9 @@ logging:
     # Errors the transport reports after we cancelled a stream (client disconnect,
     # stall) are "dropped" and logged at ERROR; cancellation is handled on our side.
     reactor.core.publisher.Operators: "OFF"
+    # AGENT_MCP_RUNTIME=agentscope: the MCP SDK logs every handshake (with the full
+    # capability dump) at INFO; our session logs the connect, so keep only its WARNs.
+    io.modelcontextprotocol: WARN
   # Rotated JSON-lines file for Aliyun SLS Logtail collection; console stays
   # human-readable for journalctl. See agent/ops/sls-logtail-collection.json.
   file:

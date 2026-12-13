@@ -40,6 +40,14 @@ class MainRuntimeTest {
     }
 
     @Test
+    void mcpRuntimeReadsItsOwnKey_independentOfTheChatRuntime() {
+        Map<String, String> dotenv = Map.of("AGENT_RUNTIME", "agentscope");
+        assertEquals(LlmRuntime.LEGACY, Main.runtime("AGENT_MCP_RUNTIME", null, dotenv));
+        assertEquals(LlmRuntime.AGENTSCOPE,
+                Main.runtime("AGENT_MCP_RUNTIME", null, Map.of("AGENT_MCP_RUNTIME", "agentscope")));
+    }
+
+    @Test
     void processEnvWinsOverDotenv() {
         assertEquals(LlmRuntime.LEGACY, Main.runtime("legacy", Map.of("AGENT_RUNTIME", "agentscope")));
         assertEquals(LlmRuntime.AGENTSCOPE, Main.runtime("AGENTSCOPE", Map.of("AGENT_RUNTIME", "legacy")));

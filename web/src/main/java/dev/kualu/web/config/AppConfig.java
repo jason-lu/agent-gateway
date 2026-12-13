@@ -418,8 +418,8 @@ public class AppConfig {
                 Duration.ofSeconds(properties.defaultTimeoutSeconds()),
                 properties.outputLimit(),
                 Duration.ofSeconds(properties.refreshSeconds()),
-                null,
-                tokenStores.getIfAvailable());
+                tokenStores.getIfAvailable(),
+                properties.sessionFactory());
     }
 
     /**

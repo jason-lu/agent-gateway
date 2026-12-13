@@ -50,7 +50,7 @@ public final class McpConnectionManager implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(McpConnectionManager.class);
 
     private final Map<String, ServerConnection> connections = new ConcurrentHashMap<>();
-    private final Function<McpServerConfig, McpTransport> transportFactory;
+    private final McpSessionFactory sessionFactory;
     private final McpTokenStore tokenStore;
     private final Duration handshakeTimeout;
     private final Duration defaultCallTimeout;
@@ -74,7 +74,7 @@ public final class McpConnectionManager implements AutoCloseable {
 
     public McpConnectionManager(List<McpServerConfig> servers) {
         this(servers, DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_CALL_TIMEOUT, DEFAULT_OUTPUT_LIMIT,
-                DEFAULT_REFRESH_INTERVAL, null, null);
+                DEFAULT_REFRESH_INTERVAL, null, McpSessionFactory.legacy());
     }
 
     public McpConnectionManager(
@@ -83,7 +83,8 @@ public final class McpConnectionManager implements AutoCloseable {
             Duration defaultCallTimeout,
             int outputLimit,
             Duration refreshInterval) {
-        this(servers, handshakeTimeout, defaultCallTimeout, outputLimit, refreshInterval, null, null);
+        this(servers, handshakeTimeout, defaultCallTimeout, outputLimit, refreshInterval, null,
+                McpSessionFactory.legacy());
     }
 
     /**
@@ -99,12 +100,29 @@ public final class McpConnectionManager implements AutoCloseable {
             Duration refreshInterval,
             Function<McpServerConfig, McpTransport> transportFactory,
             McpTokenStore tokenStore) {
+        this(servers, handshakeTimeout, defaultCallTimeout, outputLimit, refreshInterval, tokenStore,
+                McpSessionFactory.legacy(transportFactory));
+    }
+
+    /**
+     * @param tokenStore     OAuth token persistence; {@code null} uses the file store
+     * @param sessionFactory opens each server's connection: the in-house stack
+     *                       ({@link McpSessionFactory#legacy()}) or the MCP SDK one
+     */
+    public McpConnectionManager(
+            List<McpServerConfig> servers,
+            Duration handshakeTimeout,
+            Duration defaultCallTimeout,
+            int outputLimit,
+            Duration refreshInterval,
+            McpTokenStore tokenStore,
+            McpSessionFactory sessionFactory) {
         this.handshakeTimeout = Objects.requireNonNull(handshakeTimeout, "handshakeTimeout");
         this.defaultCallTimeout = Objects.requireNonNull(defaultCallTimeout, "defaultCallTimeout");
         this.outputLimit = outputLimit;
         this.refreshInterval = Objects.requireNonNull(refreshInterval, "refreshInterval");
         this.tokenStore = tokenStore != null ? tokenStore : FileTokenStore.defaultStore();
-        this.transportFactory = transportFactory != null ? transportFactory : this::createTransport;
+        this.sessionFactory = Objects.requireNonNull(sessionFactory, "sessionFactory");
         for (McpServerConfig server : servers) {
             if (!server.enabled()) {
                 log.info("mcp server disabled by config: {}", server.name());
@@ -117,14 +135,10 @@ public final class McpConnectionManager implements AutoCloseable {
         this.initialConnects = new CountDownLatch(connections.size());
     }
 
-    private McpTransport createTransport(McpServerConfig server) {
-        return switch (server.transport()) {
-            case STDIO -> new StdioTransport(server.command(), server.env());
-            case HTTP -> new StreamableHttpTransport(server.url(), authFor(server));
-        };
-    }
-
     private McpAuth authFor(McpServerConfig server) {
+        if (server.transport() != McpServerConfig.Transport.HTTP) {
+            return McpAuth.none();
+        }
         McpServerConfig.AuthMode mode = server.authMode();
         boolean useHeaders = mode == McpServerConfig.AuthMode.HEADERS
                 || (mode == McpServerConfig.AuthMode.AUTO && !server.headers().isEmpty());
@@ -222,11 +236,10 @@ public final class McpConnectionManager implements AutoCloseable {
                 return;
             }
             try {
-                McpSession session = new McpSession(transportFactory.apply(connection.config));
-                session.open(handshakeTimeout);
+                McpConnection session = sessionFactory.open(
+                        connection.config, authFor(connection.config), handshakeTimeout);
                 connection.attach(session);
-                session.onNotification("notifications/tools/list_changed",
-                        params -> refreshTools(connection));
+                session.onToolsChanged(() -> refreshTools(connection));
                 session.onClose(() -> connectionDropped(connection));
                 refreshTools(connection);
                 log.info("mcp server connected: {} ({}), {} tool(s)",
@@ -331,7 +344,7 @@ public final class McpConnectionManager implements AutoCloseable {
             if (task != null) {
                 task.cancel(false);
             }
-            McpSession session = connection.session;
+            McpConnection session = connection.session;
             if (session != null) {
                 try {
                     session.close();
@@ -350,7 +363,7 @@ public final class McpConnectionManager implements AutoCloseable {
         final AtomicInteger attempts = new AtomicInteger();
         /** Consecutive {@code tools/list} failures; drives the retry backoff. */
         final AtomicInteger toolsFailures = new AtomicInteger();
-        volatile McpSession session;
+        volatile McpConnection session;
         volatile List<McpToolAdapter> tools = List.of();
         volatile ScheduledFuture<?> reconnectTask;
 
@@ -358,7 +371,7 @@ public final class McpConnectionManager implements AutoCloseable {
             this.config = config;
         }
 
-        void attach(McpSession session) {
+        void attach(McpConnection session) {
             this.session = session;
             this.tools = List.of();
             attempts.set(0);
@@ -370,12 +383,12 @@ public final class McpConnectionManager implements AutoCloseable {
         }
 
         boolean connected() {
-            McpSession current = session;
+            McpConnection current = session;
             return current != null && current.isOpen();
         }
 
         McpCallResult call(String name, JsonObject arguments, Duration timeout) {
-            McpSession current = session;
+            McpConnection current = session;
             if (current == null) {
                 throw new McpException("mcp server '" + config.name() + "' is not connected");
             }
@@ -383,7 +396,7 @@ public final class McpConnectionManager implements AutoCloseable {
         }
 
         List<McpRemoteTool> listTools(Duration timeout) {
-            McpSession current = session;
+            McpConnection current = session;
             if (current == null) {
                 throw new McpException("mcp server '" + config.name() + "' is not connected");
             }
