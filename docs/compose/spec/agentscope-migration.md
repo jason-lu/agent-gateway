@@ -190,7 +190,7 @@ agent:
 
 | Key | Env | Default | Meaning |
 |---|---|---|---|
-| `agent.runtime` | `AGENT_RUNTIME` | `legacy` (→ `agentscope` at P5) | Runtime selection for web and CLI (S2.1) |
+| `llm.runtime` (spec draft said `agent.runtime`; it lives with the other `llm.*` keys) | `AGENT_RUNTIME` | `legacy` (→ `agentscope` at P5) | Chat-turn backend for web and CLI (S2.1). Summariser and LLM moderation stay in-house until P3 |
 | `agent.sub-agents` | — | `coder` (S2.11) | Sub-agent definitions. Empty list means multi-agent is off. |
 | `agent.multi-agent.max-depth` / `max-concurrent` / `turn-budget` | `AGENT_MULTI_AGENT_*` | 2 / 3 / 300s | Limits (S2.11) |
 
@@ -266,10 +266,13 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
 - [x] **P0 Spike** (2026-12-13): GO, see findings above. Remaining: a real-provider smoke call (manual, needs approval to use a live key).
 - [x] P0 live smoke (2026-12-13): `AgentScopeLiveSmokeTest` (opt-in `LIVE_LLM=1`) against `mimo-v2.6-pro`. Both clients ran the same tool turn: tool called once, the right reply, commit order identical, usage present. AgentScope's request costs **+4 prompt tokens**, so there's a field difference the contract doesn't assert (tracked in P1.2).
 - [x] P1.1 Contract suite (2026-12-13): `ChatModelClientContractTest` (41 cases from `LlmClientTest` plus the spike's cases) runs on `LlmClientContractTest` and `AgentScopeChatClientContractTest`, both 41/41. `AgentScopeChatClientTest` is trimmed to the `ToolLoop` B-checks and raw-argument round-trip. One gap found and closed: **AgentScope invents tool-call ids** (`streaming_<ms>` / `tool_call_<ms>`) when the upstream omits them. These collide within a millisecond, so the client rejects them, as `LlmClient` does. `LlmClientTest` keeps its `chat()` / `chatStream()` / `listModels` cases (not part of the interface).
-- [ ] P1.2 Diff the full request bodies of both clients for the same input; explain the +4 prompt tokens and decide whether to align
-- [ ] P1.3 `LlmSettingsService` builds `ChatModelClient` per `agent.runtime`; `ChatService` / `AppConfig` / `ChatConsole` take the interface. `MemoryCompressor` and `LlmModerator` follow when their call sites move to the interface
+- [x] P1.2 (2026-12-13): Request bodies diffed for the same tool-using input, with text and with empty assistant content. They are **identical apart from JSON key order** (`tools` after `stream`). The live +4 prompt tokens were run-to-run variation: the final round's prompt carries the model's own generated tool-call id and arguments. Nothing to align; the contract already pins every field.
+- [x] P1.3 + P1.5 (2026-12-13): `LlmRuntime` + `ChatModelClientFactory` (in `llm-agentscope`) build the chat client per turn over **one shared, lazily created AgentScope transport**. A per-turn `JdkHttpTransport` would leak an HttpClient selector thread per message. The factory is closed on shutdown.
+  - **web:** `llm.runtime` (`AGENT_RUNTIME`, default `legacy`, case-insensitive) is validated in `LlmSettingsService`'s constructor, so an unknown value fails startup. The runtime is logged at INFO. `clientFor` returns `ChatModelClient`; `ChatService` uses the interface. `defaultClient` / `clientForModel` (summariser, moderation) stay `LlmClient`.
+  - **CLI:** `AGENT_RUNTIME` from the process env, then `.env` (same precedence as `LLM_*`). The console gets the factory client; summariser and moderator stay `LlmClient`.
+  - `ChatModelClient` gained `config()` (used by the console status and service tests).
+  - Tests: `LlmSettingsServiceTest` (+2), `MainRuntimeTest` (6, including a console turn over AgentScope).
 - [ ] P1.4 Dependency trimming (`exclude` sqlite / tree-sitter if safe) and log-level overrides (onErrorDropped, transport WARN bodies)
-- [ ] P1.5 `agent.runtime` switch wired into both web and CLI; CLI wiring test
 - [ ] P1.6 UI smoke (web) + one manual CLI session on `AGENT_RUNTIME=agentscope`
 - [ ] P2.1 MCP gap analysis against the S2.10 table (recorded in this spec)
 - [ ] P2.2 Replace the MCP transport/session layers that pass; keep `McpAuth` injection; MCP behaviour tests green

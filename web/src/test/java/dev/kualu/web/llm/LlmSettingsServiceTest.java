@@ -1,5 +1,6 @@
 package dev.kualu.web.llm;
 
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
 import dev.kualu.llm.client.LlmClient;
 import dev.kualu.web.chat.LlmNotConfiguredException;
@@ -13,6 +14,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -132,7 +134,7 @@ class LlmSettingsServiceTest {
         LlmProvider b = service.create("deepseek", "https://b.example.com/v1", "k2", List.of("d1"), "d1");
         preferences.save("ada", new UserLlmPreference(b.id(), "d1"));
 
-        LlmClient client = service.clientFor("ada", a.id(), "m2");
+        ChatModelClient client = service.clientFor("ada", a.id(), "m2");
         assertNotNull(client);
         assertEquals("m2", client.config().model());
         assertEquals("https://a.example.com/v1", client.config().baseUrl());
@@ -145,7 +147,7 @@ class LlmSettingsServiceTest {
         LlmProvider b = service.create("deepseek", "https://b.example.com/v1", "k2", List.of("d1"), "d1");
         preferences.save("ada", new UserLlmPreference(b.id(), "d1"));
 
-        LlmClient client = service.clientFor("ada", null, null);
+        ChatModelClient client = service.clientFor("ada", null, null);
         assertNotNull(client);
         assertEquals("d1", client.config().model());
     }
@@ -157,7 +159,7 @@ class LlmSettingsServiceTest {
         LlmProvider b = service.create("deepseek", "https://b.example.com/v1", "k2", List.of("d1"), "d1");
         // A pair that is no longer on offer (admin reworked the list) must not fail the turn.
         preferences.save("ada", new UserLlmPreference(b.id(), "removed-model"));
-        LlmClient stale = service.clientFor("ada", a.id(), "removed-model");
+        ChatModelClient stale = service.clientFor("ada", a.id(), "removed-model");
         assertNotNull(stale);
         assertEquals("m1", stale.config().model(), "fall back to the primary's default model");
 
@@ -270,8 +272,38 @@ class LlmSettingsServiceTest {
                 "the probe must reach the upstream");
     }
 
+    @Test
+    void chatClientsFollowTheConfiguredRuntime() {
+        LlmSettingsService legacy = service();
+        legacy.create("openai", "https://a.example.com/v1", "k1", List.of("m1"), "m1");
+        assertInstanceOf(LlmClient.class, legacy.clientFor("ada", null, null));
+
+        LlmSettingsService agentscope = service("AgentScope"); // case-insensitive
+        try {
+            ChatModelClient client = agentscope.clientFor("ada", null, null);
+            assertInstanceOf(dev.kualu.agentscope.AgentScopeChatClient.class, client);
+            assertEquals("m1", client.config().model());
+            assertEquals("https://a.example.com/v1", client.config().baseUrl());
+            assertEquals(java.time.Duration.ofSeconds(90), client.config().idleTimeout());
+            // Summariser / moderation stay on the in-house client regardless of the runtime.
+            assertInstanceOf(LlmClient.class, agentscope.defaultClient());
+        } finally {
+            agentscope.close();
+        }
+    }
+
+    @Test
+    void unknownRuntimeFailsAtStartup() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service("langchain"));
+        assertTrue(ex.getMessage().contains("legacy, agentscope"), ex.getMessage());
+    }
+
     private LlmSettingsService service() {
-        return new LlmSettingsService(store, preferences, new LlmProperties(null, null, null, 90),
+        return service("legacy");
+    }
+
+    private LlmSettingsService service(String runtime) {
+        return new LlmSettingsService(store, preferences, new LlmProperties(null, null, null, 90, runtime),
                 ImageSource.passThrough());
     }
 

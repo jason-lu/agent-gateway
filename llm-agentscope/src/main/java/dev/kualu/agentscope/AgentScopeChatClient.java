@@ -80,15 +80,26 @@ public final class AgentScopeChatClient implements ChatModelClient {
     private static final java.util.regex.Pattern SYNTHETIC_ID =
             java.util.regex.Pattern.compile("(?:streaming|tool_call)_\\d{13}");
 
+    private final LlmConfig config;
     private final Model model;
     private final ImageSource imageSource;
 
+    /** One-off client with its own transport (tests, scripts). Long-lived apps: {@link ChatModelClientFactory}. */
     public AgentScopeChatClient(LlmConfig config) {
         this(config, ImageSource.passThrough());
     }
 
+    /** One-off client with its own transport (tests, scripts). Long-lived apps: {@link ChatModelClientFactory}. */
     public AgentScopeChatClient(LlmConfig config, ImageSource imageSource) {
-        Objects.requireNonNull(config, "config");
+        this(config, imageSource, transport(config.idleTimeout()));
+    }
+
+    /**
+     * Client over a shared transport. Cheap to build per turn; the transport (HTTP client,
+     * idle and first-chunk timeouts) is the expensive part and is owned by the caller.
+     */
+    public AgentScopeChatClient(LlmConfig config, ImageSource imageSource, HttpTransport transport) {
+        this.config = Objects.requireNonNull(config, "config");
         this.imageSource = Objects.requireNonNull(imageSource, "imageSource");
         this.model = OpenAIChatModel.builder()
                 .apiKey(config.apiKey())
@@ -96,11 +107,21 @@ public final class AgentScopeChatClient implements ChatModelClient {
                 .endpointPath(COMPLETIONS_PATH)
                 .modelName(config.model())
                 .stream(true)
-                .httpTransport(transport(config.idleTimeout()))
+                .httpTransport(Objects.requireNonNull(transport, "transport"))
                 .build();
     }
 
-    private static HttpTransport transport(Duration idleTimeout) {
+    @Override
+    public LlmConfig config() {
+        return config;
+    }
+
+    /**
+     * A transport with our stall semantics: {@code idleTimeout} bounds both the wait for the
+     * first chunk and the gap between chunks ({@code <= 0} disables), and choice-level usage
+     * is hoisted so AgentScope can read it. Close it when the owning app shuts down.
+     */
+    public static HttpTransport transport(Duration idleTimeout) {
         Duration idle = idleTimeout.isZero() || idleTimeout.isNegative() ? NO_IDLE_LIMIT : idleTimeout;
         // Parity with IdleWatchdog: silence counts from the start of the stream, so the
         // time-to-first-chunk budget is the idle timeout too (AgentScope default: 5 min).

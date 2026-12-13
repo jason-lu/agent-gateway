@@ -26,6 +26,9 @@ llm:
   model: ${LLM_MODEL:${MODEL:}}
   # Whole seconds a stream may stay silent before it is aborted (0 disables).
   idle-timeout-seconds: ${LLM_IDLE_TIMEOUT:90}
+  # Chat-turn backend: legacy (in-house client) or agentscope. Summariser and LLM
+  # moderation stay on the in-house client either way (spec: agentscope-migration).
+  runtime: ${AGENT_RUNTIME:legacy}
 
 agent:
   metrics:

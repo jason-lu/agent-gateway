@@ -130,6 +130,7 @@ public class LlmClient implements ChatModelClient {
         return List.copyOf(ids);
     }
 
+    @Override
     public LlmConfig config() {
         return config;
     }

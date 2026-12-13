@@ -27,6 +27,9 @@ import java.util.function.Consumer;
  */
 public interface ChatModelClient {
 
+    /** The connection this client talks to (base URL, model, idle timeout). */
+    LlmConfig config();
+
     /** Non-streamed round with an optional output-token cap ({@code null} = provider default). */
     AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools, Integer maxTokens);
 

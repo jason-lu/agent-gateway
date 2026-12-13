@@ -3,7 +3,12 @@ package dev.kualu;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.tools.ExecTool;
 import dev.kualu.llm.tools.WebSearchTool;
+import dev.kualu.agentscope.ChatModelClientFactory;
+import dev.kualu.agentscope.LlmRuntime;
+import dev.kualu.llm.client.ChatModelClient;
+import dev.kualu.llm.client.ImageSource;
 import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.mcp.McpConnectionManager;
 import dev.kualu.mcp.McpServerConfig;
@@ -18,6 +23,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public class Main {
 
@@ -46,6 +52,19 @@ public class Main {
         }
 
         LlmClient client = LlmClient.fromEnvironment();
+        LlmRuntime runtime;
+        try {
+            runtime = runtime(System.getenv("AGENT_RUNTIME"), LlmConfig.loadDotEnv(Path.of(".env")));
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            return;
+        }
+        // The summariser and moderation stay on the in-house client (spec P3); only chat
+        // turns follow AGENT_RUNTIME.
+        ChatModelClientFactory chatClients = new ChatModelClientFactory(runtime, new dev.kualu.http.HttpClient(),
+                ImageSource.passThrough(), client.config().idleTimeout());
+        ChatModelClient chat = chatClients.create(client.config());
+        log.info("chat runtime: {}", runtime.id());
         MemoryCompressor compressor = memoryCompressor(client);
         var moderator = noModeration ? null : contentModerator(client);
         if (noModeration) {
@@ -57,14 +76,28 @@ public class Main {
         staticTools.addAll(execTools());
         staticTools.addAll(webSearchTools());
         try {
-            new ChatConsole(client, in, System.out, streaming, compressor, () -> {
+            new ChatConsole(chat, in, System.out, streaming, compressor, () -> {
                 List<AgentTool> all = new ArrayList<>(staticTools);
                 all.addAll(mcp.tools());
                 return dev.kualu.llm.tools.LazyTools.wrap(all);
             }, moderator).run();
         } finally {
             mcp.close();
+            chatClients.close();
         }
+    }
+
+    /**
+     * {@code AGENT_RUNTIME} with the same precedence as the {@code LLM_*} settings: the
+     * process environment wins over {@code .env}; unset means {@link LlmRuntime#DEFAULT}.
+     *
+     * @throws IllegalArgumentException for an unknown value
+     */
+    static LlmRuntime runtime(String processEnv, Map<String, String> dotenv) {
+        if (processEnv != null && !processEnv.isBlank()) {
+            return LlmRuntime.parse(processEnv);
+        }
+        return LlmRuntime.parse(dotenv.get("AGENT_RUNTIME"));
     }
 
     /**

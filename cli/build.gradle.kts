@@ -21,6 +21,7 @@ tasks.named<JavaExec>("run") {
 
 dependencies {
     implementation(project(":llm-core"))
+    implementation(project(":llm-agentscope"))
     implementation("org.slf4j:slf4j-api:2.0.17")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
 
