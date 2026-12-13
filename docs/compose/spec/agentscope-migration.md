@@ -148,6 +148,29 @@ No change. Moderation wraps the runtime from outside: `gateInput` runs before it
 
 The expected gap is OAuth. In that case `McpAuth` / `OAuthMcpAuth` stay and plug in as a header or token provider, and only the transport and session layer is replaced. Any requirement AgentScope can't meet keeps the in-house component; the spec records that per row.
 
+#### P2.1 gap analysis (2026-12-13, AgentScope 2.0.5 / MCP Java SDK 0.17.2, read from source)
+
+AgentScope's MCP support (`io.agentscope.core.tool.mcp`, about 2.2k lines) is a thin wrapper over the official MCP Java SDK (`io.modelcontextprotocol.sdk:mcp` 0.17.2). The wrapper itself adds little beyond the SDK: `McpClientBuilder` (stdio / SSE / streamable HTTP, static headers, a per-request customizer, 120 s request and 30 s init timeouts) and a tool cache. It does **not** subscribe to `list_changed` and has **no reconnect**. So the comparison that matters is against the SDK's `McpSyncClient`.
+
+| Requirement | SDK / AgentScope | Verdict |
+|---|---|---|
+| stdio + env pass-through | `StdioClientTransport`: `processBuilder.environment().putAll(env)` (same merge as our fix 0aa5ffc); stderr via `errorSink` | **Pass**, replace `StdioTransport` |
+| Streamable HTTP, session id | `HttpClientStreamableHttpTransport`: `Mcp-Session-Id`, protocol versions up to 2025-11-25 (ours: 2025-06-18), optional GET server-push stream and resumable streams | **Pass**, and ahead of ours |
+| Rebuild on 404 | 404 with a session → `McpTransportSessionNotFoundException`; `LifecycleInitializer` re-initializes in the background, but **the failing request is not retried** | **Partial**: wrap calls with one retry on session-not-found |
+| HTTPS / insecure URLs rejected at save time | No URL policy in the SDK | **Keep ours** (`McpServerConfig` / web validation), unaffected |
+| OAuth (9728/8414, PKCE, DCR, refresh), tokens in Postgres | **No OAuth client.** Bearer can be injected per request (`McpSyncHttpClientRequestCustomizer`), but a 401 surfaces only as `McpTransportException("... Status code:401, response-event:...")`, with no structured status and no `WWW-Authenticate` header, so challenge-triggered discovery can't hook in | **Gap**: keep `dev.kualu.mcp.auth`; needs either message parsing (fragile) or proactive discovery before connect |
+| Request timeouts | `requestTimeout` / `initializationTimeout` per client | **Pass** |
+| Paginated `tools/list`, stop on blank **or repeated** cursor | `listTools()` pages but stops only on a null/empty cursor: a server repeating its cursor loops forever (regresses 3e42fd0) | **Partial**: page manually via `listTools(cursor)` with our repeat guard |
+| `list_changed` refresh | SDK: `toolsChangeConsumer`; AgentScope wrapper doesn't wire it | **Pass via SDK directly** |
+| Non-ASCII tool names, no collisions | Not the SDK's concern | **Keep `McpToolAdapter`** |
+| Reconnect/backoff, per-user servers (V7) | Neither has it | **Keep `McpConnectionManager`** + web store |
+
+**Recommendation for P2.2:** use the SDK's `McpSyncClient` **directly, not AgentScope's wrapper** (the wrapper hides `list_changed` and adds nothing we need). Replace only the protocol layer: `McpSession`, `StdioTransport`, `StreamableHttpTransport`, `JsonRpc` (about 860 lines of our 2.7k). Keep `McpConnectionManager`, `McpToolAdapter`, auth, config and token stores; add three small shims (manual pagination with a repeat guard, retry-once on session-not-found, bearer via request customizer).
+
+The OAuth 401 path is the deciding risk. Options: (a) SDK for stdio and non-OAuth HTTP servers, keep our `StreamableHttpTransport` for OAuth servers; (b) SDK everywhere, with proactive RFC 9728 discovery and 401 detected by parsing the exception message. (a) is safer; (b) deletes more code. Before choosing, probe the ambiguous points (404 retry, 401 surfacing, repeated cursor) against the existing `FakeMcpServer` fixtures.
+
+Cost/benefit note: the MCP layer saves less than the LLM layer did. After P2.2 we still own about 1.8k of the 2.7k lines, and the bug-prone parts (OAuth, reconnect, naming) stay ours. What we gain is protocol currency (2025-11-25, server push) maintained upstream.
+
 ### [S2.11] Multi-agent (P4)
 
 Shape: an **orchestrator agent** (the user-facing chat) can delegate to **sub-agents** declared in configuration. **The first and only sub-agent shipped in P4 is a code agent** (decided 2026-12-13):
@@ -285,8 +308,8 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
   - **Rollback, runtime only:** on the server, set `AGENT_RUNTIME=legacy` in `/opt/personal-assistant/.env` and `sudo systemctl restart agent-web`.
   - **Rollback, full code:** restore `agent-web-1.0-SNAPSHOT.jar.pre-agentscope` and `.env.pre-agentscope` (backups of the Dec 11 release, taken before the deploy), then restart.
   - **Exit criteria:** about a week with no AgentScope-attributable errors and normal latency and usage. Then merge PR #6 and flip the default to `agentscope` (P5.1 starts the deletion countdown).
-- [ ] P2.1 MCP gap analysis against the S2.10 table (recorded in this spec)
-- [ ] P2.2 Replace the MCP transport/session layers that pass; keep `McpAuth` injection; MCP behaviour tests green
+- [x] P2.1 MCP gap analysis against the S2.10 table (recorded in S2.10: SDK `McpSyncClient` directly, protocol layer only; gaps are the OAuth 401 path, repeated-cursor paging and the 404 retry)
+- [ ] P2.2 Probe the three gaps against `FakeMcpServer`, pick option (a) or (b) in S2.10, then replace `McpSession` + transports + `JsonRpc` with the SDK; keep `McpAuth` injection; MCP behaviour tests green
 - [ ] P3.1 Memory compaction evaluation (S2.9). Decision recorded here; implement only if it is a clear match.
 - [ ] P4.1 Sub-agent config + registry + permission intersection; `coder` definition + `agents/coder.md` prompt
 - [ ] P4.2 Delegation through AgentScope sub-agent primitives with limits, cancellation and result truncation
@@ -314,3 +337,4 @@ All decided 2026-12-13:
 - 2026-12-13: Spec drafted. Motivation: maintenance cost (14 of 38 `llm-core` commits since 2026-06 were fixes, concentrated in MCP and memory) and multi-agent support. Chose a staged strangler migration over a big-bang rewrite. Memory stays in-house until it has been evaluated.
 - 2026-12-13: Open questions resolved (see 已决事项): 2.0.x, OpenAI-compatible only (the `protocol` column moved out of P1 into PX, so the `agent_id` migration becomes V17), `coder` as the first sub-agent, transcripts logged only, CLI moves in P1.
 - 2026-12-13: P0 spike: GO. The P1 seam is `ChatModelClient` under an unchanged `ToolLoop` (`AgentRuntime` deferred to P4). Found and handled: choice-level usage dropped by AgentScope (transport shim), default retries and 5-minute cap (disabled for parity), `/v1` URL insertion (`endpointPath`), and `toIterable` not cancelling (`toStream` + close). See P0 Spike Findings.
+- 2026-12-13: P2.1 MCP gap analysis: AgentScope's MCP layer is a thin wrapper over MCP Java SDK 0.17.2, so P2.2 targets the SDK directly. Only the protocol layer (~860 lines) is replaceable; OAuth, reconnect, naming and config stay in-house. The SDK's OAuth 401 handling is the main gap.
