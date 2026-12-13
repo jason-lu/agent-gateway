@@ -280,6 +280,11 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
     - **0 WARN/ERROR** after startup.
   - **CLI:** piped one `exec` turn into `:cli:run`; it printed the tool output and exited on EOF. (Unrelated: the local `office-mcp` stdio server fails to start, `No module named 'oss2'`, on either runtime.)
   - **P1 complete.** Next: run `agentscope` as the default in a real environment for the soak period (S2.14), then P2.
+- [ ] **Trial (S2.14)**, started 2026-12-13 23:04 CST. The only environment is production (`kuanslab.com`); deployed from `feat/agentscope-migration` @ `cd56a5d` via `deploy.ps1 backend` with `AGENT_RUNTIME=agentscope` in the uploaded `.env`. Health UP; startup logged `LLM chat runtime: agentscope`; no new WARN/ERROR.
+  - **Watch:** `journalctl -u agent-web` for ERROR / `UpstreamLlmException`, the `turn-timing ... endpoint=stream` lines (ttft, rounds, tokens), and token-usage stats vs. the week before.
+  - **Rollback, runtime only:** on the server, set `AGENT_RUNTIME=legacy` in `/opt/personal-assistant/.env` and `sudo systemctl restart agent-web`.
+  - **Rollback, full code:** restore `agent-web-1.0-SNAPSHOT.jar.pre-agentscope` and `.env.pre-agentscope` (backups of the Dec 11 release, taken before the deploy), then restart.
+  - **Exit criteria:** about a week with no AgentScope-attributable errors and normal latency and usage. Then merge PR #6 and flip the default to `agentscope` (P5.1 starts the deletion countdown).
 - [ ] P2.1 MCP gap analysis against the S2.10 table (recorded in this spec)
 - [ ] P2.2 Replace the MCP transport/session layers that pass; keep `McpAuth` injection; MCP behaviour tests green
 - [ ] P3.1 Memory compaction evaluation (S2.9). Decision recorded here; implement only if it is a clear match.
