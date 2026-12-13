@@ -7,7 +7,7 @@ import dev.kualu.llm.LlmException;
 import dev.kualu.llm.ToolCall;
 import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.ToolSpec;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.metrics.TurnTimings;
 import org.slf4j.Logger;
@@ -69,12 +69,12 @@ public final class ToolLoop {
 
     private static final Logger log = LoggerFactory.getLogger(ToolLoop.class);
 
-    private final LlmClient client;
+    private final ChatModelClient client;
     private final Supplier<List<AgentTool>> tools;
     private final Supplier<List<ChatMessage>> requestPreamble;
     private final int maxRounds;
 
-    public ToolLoop(LlmClient client, List<AgentTool> tools) {
+    public ToolLoop(ChatModelClient client, List<AgentTool> tools) {
         this(client, tools, DEFAULT_MAX_ROUNDS);
     }
 
@@ -82,16 +82,16 @@ public final class ToolLoop {
      * @param maxRounds maximum model calls per run before giving up
      * @throws IllegalArgumentException if {@code maxRounds < 1} or two tools share a name
      */
-    public ToolLoop(LlmClient client, List<AgentTool> tools, int maxRounds) {
+    public ToolLoop(ChatModelClient client, List<AgentTool> tools, int maxRounds) {
         this(client, fixed(tools), maxRounds);
     }
 
-    public ToolLoop(LlmClient client, Supplier<List<AgentTool>> tools) {
+    public ToolLoop(ChatModelClient client, Supplier<List<AgentTool>> tools) {
         this(client, tools, DEFAULT_MAX_ROUNDS);
     }
 
     /** @param tools supplies the tool list; evaluated once per {@code run} */
-    public ToolLoop(LlmClient client, Supplier<List<AgentTool>> tools, int maxRounds) {
+    public ToolLoop(ChatModelClient client, Supplier<List<AgentTool>> tools, int maxRounds) {
         this(client, tools, () -> List.of(), maxRounds);
     }
 
@@ -101,12 +101,12 @@ public final class ToolLoop {
      *                        {@code 【用户记忆】} block); evaluated once per
      *                        {@code run}, never stored in the memory
      */
-    public ToolLoop(LlmClient client, Supplier<List<AgentTool>> tools,
+    public ToolLoop(ChatModelClient client, Supplier<List<AgentTool>> tools,
             Supplier<List<ChatMessage>> requestPreamble) {
         this(client, tools, requestPreamble, DEFAULT_MAX_ROUNDS);
     }
 
-    public ToolLoop(LlmClient client, Supplier<List<AgentTool>> tools,
+    public ToolLoop(ChatModelClient client, Supplier<List<AgentTool>> tools,
             Supplier<List<ChatMessage>> requestPreamble, int maxRounds) {
         this.client = Objects.requireNonNull(client, "client");
         this.tools = Objects.requireNonNull(tools, "tools");

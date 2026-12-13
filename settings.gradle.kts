@@ -1,3 +1,3 @@
 rootProject.name = "agent"
 
-include("llm-core", "cli", "web")
+include("llm-core", "llm-agentscope", "cli", "web")

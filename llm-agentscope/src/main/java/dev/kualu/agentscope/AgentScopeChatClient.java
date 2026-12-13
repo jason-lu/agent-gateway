@@ -1,0 +1,335 @@
+package dev.kualu.agentscope;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.kualu.llm.AssistantTurn;
+import dev.kualu.llm.ChatMessage;
+import dev.kualu.llm.LlmException;
+import dev.kualu.llm.TokenUsage;
+import dev.kualu.llm.ToolCall;
+import dev.kualu.llm.ToolSpec;
+import dev.kualu.llm.client.ChatModelClient;
+import dev.kualu.llm.client.IdleWatchdog;
+import dev.kualu.llm.client.ImageSource;
+import dev.kualu.llm.client.LlmConfig;
+import dev.kualu.llm.client.LlmErrorMessages;
+import io.agentscope.core.agent.accumulator.ToolCallsAccumulator;
+import io.agentscope.core.message.ContentBlock;
+import io.agentscope.core.message.ImageBlock;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.MsgRole;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.message.URLSource;
+import io.agentscope.core.model.ChatResponse;
+import io.agentscope.core.model.ChatUsage;
+import io.agentscope.core.model.ExecutionConfig;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.model.ToolSchema;
+import io.agentscope.core.model.transport.HttpTransport;
+import io.agentscope.core.model.transport.HttpTransportConfig;
+import io.agentscope.core.model.transport.JdkHttpTransport;
+import io.agentscope.extensions.model.openai.OpenAIChatModel;
+import io.agentscope.extensions.model.openai.exception.OpenAIException;
+import reactor.core.publisher.Flux;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+
+/**
+ * {@link ChatModelClient} backed by AgentScope's OpenAI-compatible chat model.
+ *
+ * <p>Drop-in for {@link dev.kualu.llm.client.LlmClient} underneath
+ * {@link dev.kualu.llm.tools.ToolLoop}: same inputs, same {@link AssistantTurn}
+ * output, same user-facing error texts. AgentScope owns the wire protocol (request
+ * formatting, SSE parsing, provider quirks); this class only maps types and keeps
+ * our behavioural contract:
+ * <ul>
+ *   <li>URL = normalised API root + {@code /chat/completions} (AgentScope's default
+ *       would insert {@code /v1} for roots without a version segment);</li>
+ *   <li>no automatic retries (the bare model applies none; retry policy stays ours);</li>
+ *   <li>stall → {@link IdleWatchdog#STALL_MESSAGE}, HTTP errors →
+ *       {@link LlmErrorMessages#forHttp};</li>
+ *   <li>blocking API: the caller's thread waits for the stream, deltas are forwarded
+ *       as they arrive, and an interrupted or failed caller cancels the upstream call.</li>
+ * </ul>
+ */
+public final class AgentScopeChatClient implements ChatModelClient {
+
+    private static final String COMPLETIONS_PATH = "/chat/completions";
+    /** Idle timeout used when the config disables the watchdog ({@code <= 0}). */
+    private static final Duration NO_IDLE_LIMIT = Duration.ofDays(1);
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {
+    };
+
+    private final Model model;
+    private final ImageSource imageSource;
+
+    public AgentScopeChatClient(LlmConfig config) {
+        this(config, ImageSource.passThrough());
+    }
+
+    public AgentScopeChatClient(LlmConfig config, ImageSource imageSource) {
+        Objects.requireNonNull(config, "config");
+        this.imageSource = Objects.requireNonNull(imageSource, "imageSource");
+        this.model = OpenAIChatModel.builder()
+                .apiKey(config.apiKey())
+                .baseUrl(apiRoot(config.baseUrl()))
+                .endpointPath(COMPLETIONS_PATH)
+                .modelName(config.model())
+                .stream(true)
+                .httpTransport(transport(config.idleTimeout()))
+                .build();
+    }
+
+    private static HttpTransport transport(Duration idleTimeout) {
+        Duration idle = idleTimeout.isZero() || idleTimeout.isNegative() ? NO_IDLE_LIMIT : idleTimeout;
+        // Parity with IdleWatchdog: silence counts from the start of the stream, so the
+        // time-to-first-chunk budget is the idle timeout too (AgentScope default: 5 min).
+        HttpTransportConfig config = HttpTransportConfig.builder()
+                .streamIdleTimeout(idle)
+                .responseTimeout(idle)
+                .build();
+        return new ChoiceUsageHoistingTransport(new JdkHttpTransport(java.net.http.HttpClient.newBuilder()
+                .connectTimeout(config.getConnectTimeout())
+                .build(), config));
+    }
+
+    /**
+     * Retry and total-duration policy stay ours: AgentScope's model defaults (3 attempts,
+     * 5-minute cap per call) would change today's behaviour and cut long answers off.
+     * Stalls are still bounded by the transport's idle timeout.
+     */
+    private static final ExecutionConfig NO_RETRY_NO_CAP = ExecutionConfig.builder()
+            .maxAttempts(1)
+            .timeout(NO_IDLE_LIMIT)
+            .build();
+
+    @Override
+    public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools, Integer maxTokens) {
+        GenerateOptions.Builder options = GenerateOptions.builder().stream(false).executionConfig(NO_RETRY_NO_CAP);
+        if (maxTokens != null) {
+            options.maxTokens(maxTokens);
+        }
+        return run(messages, tools, options.build(), null);
+    }
+
+    @Override
+    public AssistantTurn completeStream(List<ChatMessage> messages, List<ToolSpec> tools, Consumer<String> onDelta) {
+        Objects.requireNonNull(onDelta, "onDelta");
+        return run(messages, tools,
+                GenerateOptions.builder().stream(true).executionConfig(NO_RETRY_NO_CAP).build(), onDelta);
+    }
+
+    private AssistantTurn run(List<ChatMessage> messages, List<ToolSpec> tools, GenerateOptions options,
+            Consumer<String> onDelta) {
+        List<Msg> msgs = toMsgs(messages);
+        List<ToolSchema> schemas = toSchemas(tools);
+
+        StringBuilder text = new StringBuilder();
+        ToolCallsAccumulator calls = new ToolCallsAccumulator();
+        TokenUsage[] usage = new TokenUsage[1];
+        RuntimeException[] consumerFailure = new RuntimeException[1];
+
+        Flux<ChatResponse> responses = model.stream(msgs, schemas.isEmpty() ? null : schemas, options);
+        // A blocking Stream keeps delivery on this thread, so onDelta never runs after we
+        // return; closing it (normally or because onDelta/the caller failed) cancels the
+        // subscription, which aborts the upstream HTTP request.
+        try (Stream<ChatResponse> chunks = responses.toStream(1)) {
+            chunks.forEach(response -> {
+                if (response.getUsage() != null) {
+                    usage[0] = toUsage(response.getUsage());
+                }
+                if (response.getContent() == null) {
+                    return;
+                }
+                for (ContentBlock block : response.getContent()) {
+                    if (block instanceof TextBlock t && t.getText() != null && !t.getText().isEmpty()) {
+                        text.append(t.getText());
+                        if (onDelta != null) {
+                            try {
+                                onDelta.accept(t.getText());
+                            } catch (RuntimeException e) {
+                                consumerFailure[0] = e;
+                                throw e;
+                            }
+                        }
+                    } else if (block instanceof ToolUseBlock use) {
+                        calls.add(use);
+                    }
+                }
+            });
+        } catch (RuntimeException ex) {
+            // The caller's own failure (e.g. the SSE client went away) is not an LLM error.
+            throw consumerFailure[0] != null ? consumerFailure[0] : translate(ex);
+        }
+
+        List<ToolCall> toolCalls = new ArrayList<>();
+        for (ToolUseBlock use : calls.buildAllToolCalls()) {
+            if (use.getId() == null || use.getId().isBlank()) {
+                throw new LlmException("LLM stream returned a tool call without an id");
+            }
+            if (use.getName() == null || use.getName().isBlank()) {
+                throw new LlmException("LLM stream returned a tool call without a name");
+            }
+            toolCalls.add(new ToolCall(use.getId(), use.getName(), argumentsOf(use)));
+        }
+        if (onDelta == null && text.isEmpty() && toolCalls.isEmpty()) {
+            throw new LlmException("LLM response had no content");
+        }
+        return new AssistantTurn(text.toString(), toolCalls, usage[0]);
+    }
+
+    // ---- outbound mapping ------------------------------------------------------------
+
+    private List<Msg> toMsgs(List<ChatMessage> messages) {
+        if (messages == null || messages.isEmpty()) {
+            throw new LlmException("messages must not be empty");
+        }
+        Map<String, String> toolNames = new HashMap<>();
+        List<Msg> out = new ArrayList<>(messages.size());
+        for (ChatMessage message : messages) {
+            Objects.requireNonNull(message, "message");
+            boolean carriesTools = message.toolCalls() != null || "tool".equals(message.role());
+            boolean carriesImages = message.images() != null && !message.images().isEmpty();
+            if (message.content().isBlank() && !carriesTools && !carriesImages) {
+                throw new LlmException("message content must not be blank");
+            }
+            out.add(switch (message.role()) {
+                case "system" -> textMsg(MsgRole.SYSTEM, message.content());
+                case "user" -> userMsg(message);
+                case "assistant" -> assistantMsg(message, toolNames);
+                case "tool" -> toolMsg(message, toolNames);
+                default -> throw new LlmException("unsupported message role: " + message.role());
+            });
+        }
+        return out;
+    }
+
+    private static Msg textMsg(MsgRole role, String text) {
+        return Msg.builder().role(role).content(TextBlock.builder().text(text).build()).build();
+    }
+
+    private Msg userMsg(ChatMessage message) {
+        if (message.images() == null || message.images().isEmpty()) {
+            return textMsg(MsgRole.USER, message.content());
+        }
+        List<ContentBlock> blocks = new ArrayList<>();
+        if (!message.content().isBlank()) {
+            blocks.add(TextBlock.builder().text(message.content()).build());
+        }
+        for (String url : message.images()) {
+            blocks.add(ImageBlock.builder().source(new URLSource(imageSource.materialize(url))).build());
+        }
+        return Msg.builder().role(MsgRole.USER).content(blocks).build();
+    }
+
+    private static Msg assistantMsg(ChatMessage message, Map<String, String> toolNames) {
+        List<ContentBlock> blocks = new ArrayList<>();
+        if (!message.content().isEmpty()) {
+            blocks.add(TextBlock.builder().text(message.content()).build());
+        }
+        if (message.toolCalls() != null) {
+            for (ToolCall call : message.toolCalls()) {
+                toolNames.put(call.id(), call.name());
+                // Raw arguments as content: AgentScope sends valid JSON content verbatim.
+                blocks.add(new ToolUseBlock(call.id(), call.name(), Map.of(), call.arguments(), null));
+            }
+        }
+        return Msg.builder().role(MsgRole.ASSISTANT).content(blocks).build();
+    }
+
+    private static Msg toolMsg(ChatMessage message, Map<String, String> toolNames) {
+        String id = message.toolCallId();
+        String name = id == null ? null : toolNames.get(id);
+        ToolResultBlock result = ToolResultBlock.of(id, name, TextBlock.builder().text(message.content()).build());
+        return Msg.builder().role(MsgRole.TOOL).content(result).build();
+    }
+
+    private static List<ToolSchema> toSchemas(List<ToolSpec> tools) {
+        if (tools == null || tools.isEmpty()) {
+            return List.of();
+        }
+        List<ToolSchema> schemas = new ArrayList<>(tools.size());
+        for (ToolSpec tool : tools) {
+            schemas.add(ToolSchema.builder()
+                    .name(tool.name())
+                    .description(tool.description())
+                    .parameters(parseObject(tool.parametersJson(), "tool '" + tool.name() + "' parameters"))
+                    .build());
+        }
+        return schemas;
+    }
+
+    // ---- inbound mapping -------------------------------------------------------------
+
+    private static String argumentsOf(ToolUseBlock use) {
+        if (use.getContent() != null && !use.getContent().isBlank()) {
+            return use.getContent();
+        }
+        try {
+            return JSON.writeValueAsString(use.getInput() == null ? Map.of() : use.getInput());
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    private static TokenUsage toUsage(ChatUsage usage) {
+        return new TokenUsage(
+                usage.getInputTokens(),
+                usage.getOutputTokens(),
+                usage.getTotalTokens(),
+                usage.getReasoningTokens(),
+                usage.getCachedTokens());
+    }
+
+    /** Maps AgentScope/transport failures onto our {@link LlmException} vocabulary. */
+    private static RuntimeException translate(RuntimeException ex) {
+        if (ex instanceof LlmException) {
+            return ex;
+        }
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            if (t instanceof TimeoutException) {
+                return new LlmException(IdleWatchdog.STALL_MESSAGE, ex);
+            }
+            if (t instanceof OpenAIException http && http.getStatusCode() != null) {
+                String body = http.getResponseBody() == null ? "" : http.getResponseBody();
+                return new LlmException(LlmErrorMessages.forHttp(http.getStatusCode(), body),
+                        http.getStatusCode(), body);
+            }
+        }
+        String reason = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+        return new LlmException("LLM request failed: " + reason, ex);
+    }
+
+    private static Map<String, Object> parseObject(String json, String what) {
+        try {
+            Map<String, Object> map = JSON.readValue(json, MAP);
+            return map == null ? Map.of() : map;
+        } catch (Exception e) {
+            throw new LlmException(what + " is not a JSON object", e);
+        }
+    }
+
+    /** Same normalisation as {@code LlmClient}: strip trailing slashes and a trailing completions path. */
+    static String apiRoot(String baseUrl) {
+        String base = baseUrl.trim();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        if (base.endsWith(COMPLETIONS_PATH)) {
+            base = base.substring(0, base.length() - COMPLETIONS_PATH.length());
+        }
+        return base;
+    }
+}

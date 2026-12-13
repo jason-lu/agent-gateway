@@ -25,6 +25,8 @@ The decision: adopt **AgentScope Java** (`io.agentscope`, Apache-2.0, JDK 17+, v
 
 ### [S2.1] Strategy: strangler behind an `AgentRuntime` seam
 
+> **Revised by the P0 spike:** P1 uses the narrower `ChatModelClient` seam under an unchanged `ToolLoop`. The `AgentRuntime` seam below applies from P4 (multi-agent). See "P0 Spike Findings".
+
 Today the web layer touches the runtime in exactly one place: `ChatService` builds a `ToolLoop` and calls `run(memory, content, images[, onDelta, onTool])`. The CLI (`ChatConsole`) does the same. That call becomes the seam.
 
 ```java
@@ -231,13 +233,41 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
 | MCP OAuth gap | P2 only partly lands | Keep `dev.kualu.mcp.auth` and inject it (S2.10) |
 | Reactor cancellation doesn't close upstream connections | Leaked connections and cost | P0 gate item; dispose test with the fake upstream |
 
+## P0 Spike Findings (2026-12-13)
+
+**Verdict: GO.** All seven criteria pass against a scripted upstream (`AgentScopeChatClientTest`, 15/15). Real-provider smoke is still open (needs a key from `llm_providers` and sends a live request).
+
+| # | Criterion | Result | How |
+|---|---|---|---|
+| 1 | Builds alongside `llm-core`'s JPMS module | ✅ | AgentScope 2.0.5 jars have **no** `module-info` or `Automatic-Module-Name`, so `llm-agentscope` is a classpath module consuming `llm-core` |
+| 2 | No Jackson clash inside `web` | ✅ | `web` already carried Jackson 2. The Boot BOM aligns 2.21.1 → 2.21.7; Jackson 3 (`tools.jackson`) is separate. `SseStreamIntegrationTest` boots (2/2) |
+| 3 | Deltas forwarded as they arrive | ✅ | First delta surfaces while the upstream holds the rest back |
+| 4 | Per-round usage | ✅ with shim | Top-level usage works. **Usage inside the finishing choice (Kimi, in-house fix `9f1fc98`) is dropped by AgentScope**: its choice DTO has no `usage` field. Fixed by `ChoiceUsageHoistingTransport`; remove when upstream handles it |
+| 5 | Idle stall aborts | ✅ | `JdkHttpTransport` `streamIdleTimeout` + `responseTimeout` = our idle timeout, mapped to `IdleWatchdog.STALL_MESSAGE` |
+| 6 | Cancellation closes upstream | ✅ | Requires `Flux.toStream()` + close (breaking out of `toIterable()` does **not** cancel). `JdkHttpTransport` cancels the JDK future on dispose |
+| 7 | B1/B2/B7 expressible | ✅ | Trivially: `ToolLoop` is unchanged and runs over the new client (see design change). For P4, `PreReasoningEvent.setInputMessages` covers request-only messages inside `ReActAgent` |
+
+**Design change for P1, which replaces the S2.1 seam.** The bugs were in transport, MCP and memory, not in `ToolLoop`. So P1 introduces `ChatModelClient` (`complete` / `completeStream`) in `llm-core`. `LlmClient` implements it, `ToolLoop` depends on it, and `AgentScopeChatClient` (in `llm-agentscope`) is the second implementation. B1–B9, B12 and B14 hold by construction because the loop code doesn't change. Only the client-level invariants (B10, B11, B13) need new coverage. The `AgentRuntime` seam moves to P4, where `ReActAgent` and sub-agents need it.
+
+**Other facts the rest of the plan depends on:**
+
+- **API names (S2.4, verified):**
+  - model: `io.agentscope.core.model.Model#stream(List<Msg>, List<ToolSchema>, GenerateOptions) → Flux<ChatResponse>`
+  - OpenAI-compatible model: `OpenAIChatModel.builder()` with `baseUrl`, `endpointPath`, `httpTransport`
+  - messages: `Msg` with `TextBlock` / `ImageBlock(URLSource)` / `ToolUseBlock(id, name, input, rawContent, meta)` / `ToolResultBlock.of(id, name, block)` and `MsgRole.TOOL`
+  - streamed tool calls are merged by `ToolCallsAccumulator`
+- **URL:** AgentScope inserts `/v1` for unversioned roots. We pass `endpointPath("/chat/completions")` with our own root normalisation, so URLs are identical to `LlmClient`'s.
+- **Retries / timeouts:** the bare model **does** apply `ExecutionConfig.MODEL_DEFAULTS` (3 attempts on 429/5xx/network, and a **5-minute total cap per call**). We pass `maxAttempts(1)` and no cap, for parity. Note that AgentScope's retry only fires before visible output, so turning it on later is a safe improvement. That's a product decision, not a parity requirement.
+- **Dependency weight:** `agentscope-core` pulls in, at compile scope, OkHttp 5, the MCP Java SDK 0.17.2, sqlite-jdbc, tree-sitter (native), OpenTelemetry, snakeyaml and commons-compress. Only Reactor and Jackson are used on our path. P1 should try Gradle `exclude`s for sqlite and tree-sitter (verify that nothing loads them on our path).
+- **Log hygiene:** cancelling a stream logs `ERROR reactor...Operators - onErrorDropped`, so every client disconnect would show an ERROR in SLS. AgentScope also logs upstream HTTP error bodies at WARN; ours are at DEBUG. P1: logback level overrides for `io.agentscope.core.model.transport` and `reactor.core.publisher.Operators`.
+
 ## Tasks
 
-- [ ] **P0 Spike (go/no-go, ≤ 3 days)**: `llm-agentscope` module on AgentScope 2.0.x with a minimal `AgentScopeRuntime`, one streamed turn with one tool call against the fake upstream and against a real OpenAI-compatible provider from `llm_providers`. **Go criteria:** (1) builds alongside `llm-core`'s JPMS module, (2) no Jackson clash when booted inside `web`, (3) deltas stream as they arrive, (4) per-round usage is available, (5) idle stall aborts, (6) disposing the subscription closes the upstream connection, (7) B1/B2/B7 are expressible, either through hooks or the self-driven loop. Record the verified AgentScope API names in S2.4. **No-go → stop and write up the findings.**
-- [ ] P1.1 `AgentRuntime` + `TurnSinks` + `LegacyRuntime`; switch `ChatService` and `ChatConsole` to the seam with no behaviour change
-- [ ] P1.2 `AgentRuntimeContractTest` (B1–B14) + `LegacyRuntimeContractTest` green
-- [ ] P1.3 `MsgMapper`, `AgentToolAdapter`, `AgentScopeModelFactory` (OpenAI-compatible only)
-- [ ] P1.4 `AgentScopeRuntime`: streaming, idle timeout, cancellation, usage, timings, error mapping; `AgentScopeRuntimeContractTest` green
+- [x] **P0 Spike** (2026-12-13): GO, see findings above. Remaining: a real-provider smoke call (manual, needs approval to use a live key).
+- [ ] P1.1 Contract suite: turn the 52 `LlmClientTest` cases into an abstract `ChatModelClientContractTest` run against `LlmClient` and `AgentScopeChatClient`; fold `AgentScopeChatClientTest`'s extra cases (cancellation, no-retry, choice usage) into it
+- [ ] P1.2 Close contract gaps the suite surfaces (error events inside the stream, missing tool-call ids, contentless responses, image parts)
+- [ ] P1.3 `LlmSettingsService` builds `ChatModelClient` per `agent.runtime`; `ChatService` / `AppConfig` / `ChatConsole` take the interface. `MemoryCompressor` and `LlmModerator` follow when their call sites move to the interface
+- [ ] P1.4 Dependency trimming (`exclude` sqlite / tree-sitter if safe) and log-level overrides (onErrorDropped, transport WARN bodies)
 - [ ] P1.5 `agent.runtime` switch wired into both web and CLI; CLI wiring test
 - [ ] P1.6 UI smoke (web) + one manual CLI session on `AGENT_RUNTIME=agentscope`
 - [ ] P2.1 MCP gap analysis against the S2.10 table (recorded in this spec)
@@ -268,3 +298,4 @@ All decided 2026-12-13:
 
 - 2026-12-13: Spec drafted. Motivation: maintenance cost (14 of 38 `llm-core` commits since 2026-06 were fixes, concentrated in MCP and memory) and multi-agent support. Chose a staged strangler migration over a big-bang rewrite. Memory stays in-house until it has been evaluated.
 - 2026-12-13: Open questions resolved (see 已决事项): 2.0.x, OpenAI-compatible only (the `protocol` column moved out of P1 into PX, so the `agent_id` migration becomes V17), `coder` as the first sub-agent, transcripts logged only, CLI moves in P1.
+- 2026-12-13: P0 spike: GO. The P1 seam is `ChatModelClient` under an unchanged `ToolLoop` (`AgentRuntime` deferred to P4). Found and handled: choice-level usage dropped by AgentScope (transport shim), default retries and 5-minute cap (disabled for parity), `/v1` URL insertion (`endpointPath`), and `toIterable` not cancelling (`toStream` + close). See P0 Spike Findings.
