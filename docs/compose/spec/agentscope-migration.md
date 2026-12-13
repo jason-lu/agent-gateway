@@ -273,7 +273,13 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
   - `ChatModelClient` gained `config()` (used by the console status and service tests).
   - Tests: `LlmSettingsServiceTest` (+2), `MainRuntimeTest` (6, including a console turn over AgentScope).
 - [x] P1.4 (2026-12-13): **~18 MB removed** from web/cli runtime classpaths: sqlite-jdbc (14 MB, native libs), tree-sitter + bash grammar, commons-compress, OkHttp + okio. None are referenced by `agentscope-core` / the OpenAI extension sources, except OkHttp, which only backs the unused `OkHttpTransport`. Excluded on both AgentScope edges so it reaches consumers. Kept: MCP SDK (P2), OpenTelemetry (`TracerRegistry` on the model path; web has OTel anyway), snakeyaml. Log noise silenced by level, not a global Reactor hook: `JdkHttpTransport` → ERROR (WARN carried full upstream error bodies), `reactor.core.publisher.Operators` → OFF (dropped-after-cancel errors on every client disconnect). Web: `application.yml`; CLI: new `simplelogger.properties`. **Re-check exclusions on every AgentScope upgrade.**
-- [ ] P1.6 UI smoke (web) + one manual CLI session on `AGENT_RUNTIME=agentscope`
+- [x] P1.6 (2026-12-13): End-to-end on `AGENT_RUNTIME=agentscope` with `mimo-v2.6-pro`, all passed.
+  - **Web:** `AGENT_STORE=memory`, `:web:bootRun` + `npm run dev`, Playwright on Edge. Startup logs `LLM chat runtime: agentscope`.
+    - **Turn 1:** "run echo via exec". 2 rounds; `exec` ran once (97 ms); the tool indicator showed completed; the streamed reply quoted the output. Usage recorded (prompt 2730 / completion 49 / reasoning 14 / cached 1280).
+    - **Turn 2:** follow-up "which command did you run?" answered `echo agentscope-smoke-ok`, so assistant tool-call and tool-result history replays correctly through AgentScope. Prompt cache hit across turns (1280 cached), so the replayed prefix is stable.
+    - **0 WARN/ERROR** after startup.
+  - **CLI:** piped one `exec` turn into `:cli:run`; it printed the tool output and exited on EOF. (Unrelated: the local `office-mcp` stdio server fails to start, `No module named 'oss2'`, on either runtime.)
+  - **P1 complete.** Next: run `agentscope` as the default in a real environment for the soak period (S2.14), then P2.
 - [ ] P2.1 MCP gap analysis against the S2.10 table (recorded in this spec)
 - [ ] P2.2 Replace the MCP transport/session layers that pass; keep `McpAuth` injection; MCP behaviour tests green
 - [ ] P3.1 Memory compaction evaluation (S2.9). Decision recorded here; implement only if it is a clear match.
