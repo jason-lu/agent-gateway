@@ -164,6 +164,13 @@ management:
 logging:
   level:
     root: INFO
+    # AGENT_RUNTIME=agentscope noise (spec P1.4). The transport logs every failed
+    # upstream call at WARN with the full error body; the failure already reaches the
+    # user as an LlmException and the in-house client keeps raw bodies at DEBUG.
+    io.agentscope.core.model.transport.JdkHttpTransport: ERROR
+    # Errors the transport reports after we cancelled a stream (client disconnect,
+    # stall) are "dropped" and logged at ERROR; cancellation is handled on our side.
+    reactor.core.publisher.Operators: "OFF"
   # Rotated JSON-lines file for Aliyun SLS Logtail collection; console stays
   # human-readable for journalctl. See agent/ops/sls-logtail-collection.json.
   file:

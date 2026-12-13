@@ -272,7 +272,7 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
   - **CLI:** `AGENT_RUNTIME` from the process env, then `.env` (same precedence as `LLM_*`). The console gets the factory client; summariser and moderator stay `LlmClient`.
   - `ChatModelClient` gained `config()` (used by the console status and service tests).
   - Tests: `LlmSettingsServiceTest` (+2), `MainRuntimeTest` (6, including a console turn over AgentScope).
-- [ ] P1.4 Dependency trimming (`exclude` sqlite / tree-sitter if safe) and log-level overrides (onErrorDropped, transport WARN bodies)
+- [x] P1.4 (2026-12-13): **~18 MB removed** from web/cli runtime classpaths: sqlite-jdbc (14 MB, native libs), tree-sitter + bash grammar, commons-compress, OkHttp + okio. None are referenced by `agentscope-core` / the OpenAI extension sources, except OkHttp, which only backs the unused `OkHttpTransport`. Excluded on both AgentScope edges so it reaches consumers. Kept: MCP SDK (P2), OpenTelemetry (`TracerRegistry` on the model path; web has OTel anyway), snakeyaml. Log noise silenced by level, not a global Reactor hook: `JdkHttpTransport` → ERROR (WARN carried full upstream error bodies), `reactor.core.publisher.Operators` → OFF (dropped-after-cancel errors on every client disconnect). Web: `application.yml`; CLI: new `simplelogger.properties`. **Re-check exclusions on every AgentScope upgrade.**
 - [ ] P1.6 UI smoke (web) + one manual CLI session on `AGENT_RUNTIME=agentscope`
 - [ ] P2.1 MCP gap analysis against the S2.10 table (recorded in this spec)
 - [ ] P2.2 Replace the MCP transport/session layers that pass; keep `McpAuth` injection; MCP behaviour tests green
