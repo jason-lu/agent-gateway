@@ -264,8 +264,9 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
 ## Tasks
 
 - [x] **P0 Spike** (2026-12-13): GO, see findings above. Remaining: a real-provider smoke call (manual, needs approval to use a live key).
-- [ ] P1.1 Contract suite: turn the 52 `LlmClientTest` cases into an abstract `ChatModelClientContractTest` run against `LlmClient` and `AgentScopeChatClient`; fold `AgentScopeChatClientTest`'s extra cases (cancellation, no-retry, choice usage) into it
-- [ ] P1.2 Close contract gaps the suite surfaces (error events inside the stream, missing tool-call ids, contentless responses, image parts)
+- [x] P0 live smoke (2026-12-13): `AgentScopeLiveSmokeTest` (opt-in `LIVE_LLM=1`) against `mimo-v2.6-pro`. Both clients ran the same tool turn: tool called once, the right reply, commit order identical, usage present. AgentScope's request costs **+4 prompt tokens**, so there's a field difference the contract doesn't assert (tracked in P1.2).
+- [x] P1.1 Contract suite (2026-12-13): `ChatModelClientContractTest` (41 cases from `LlmClientTest` plus the spike's cases) runs on `LlmClientContractTest` and `AgentScopeChatClientContractTest`, both 41/41. `AgentScopeChatClientTest` is trimmed to the `ToolLoop` B-checks and raw-argument round-trip. One gap found and closed: **AgentScope invents tool-call ids** (`streaming_<ms>` / `tool_call_<ms>`) when the upstream omits them. These collide within a millisecond, so the client rejects them, as `LlmClient` does. `LlmClientTest` keeps its `chat()` / `chatStream()` / `listModels` cases (not part of the interface).
+- [ ] P1.2 Diff the full request bodies of both clients for the same input; explain the +4 prompt tokens and decide whether to align
 - [ ] P1.3 `LlmSettingsService` builds `ChatModelClient` per `agent.runtime`; `ChatService` / `AppConfig` / `ChatConsole` take the interface. `MemoryCompressor` and `LlmModerator` follow when their call sites move to the interface
 - [ ] P1.4 Dependency trimming (`exclude` sqlite / tree-sitter if safe) and log-level overrides (onErrorDropped, transport WARN bodies)
 - [ ] P1.5 `agent.runtime` switch wired into both web and CLI; CLI wiring test

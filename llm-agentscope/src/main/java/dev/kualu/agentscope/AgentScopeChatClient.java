@@ -71,6 +71,14 @@ public final class AgentScopeChatClient implements ChatModelClient {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() {
     };
+    /**
+     * AgentScope 2.0.x invents an id from {@code currentTimeMillis()} when the upstream omits
+     * one: {@code "streaming_<ms>"} in the stream parser, {@code "tool_call_<ms>"} in the
+     * non-stream parser and accumulator. Two such calls in one millisecond collide, so — like
+     * {@code LlmClient} — we treat them as missing.
+     */
+    private static final java.util.regex.Pattern SYNTHETIC_ID =
+            java.util.regex.Pattern.compile("(?:streaming|tool_call)_\\d{13}");
 
     private final Model model;
     private final ImageSource imageSource;
@@ -176,8 +184,8 @@ public final class AgentScopeChatClient implements ChatModelClient {
 
         List<ToolCall> toolCalls = new ArrayList<>();
         for (ToolUseBlock use : calls.buildAllToolCalls()) {
-            if (use.getId() == null || use.getId().isBlank()) {
-                throw new LlmException("LLM stream returned a tool call without an id");
+            if (use.getId() == null || use.getId().isBlank() || SYNTHETIC_ID.matcher(use.getId()).matches()) {
+                throw new LlmException("LLM stream returned a tool call without an id or name");
             }
             if (use.getName() == null || use.getName().isBlank()) {
                 throw new LlmException("LLM stream returned a tool call without a name");
