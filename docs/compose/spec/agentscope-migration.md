@@ -1,0 +1,270 @@
+---
+feature: agentscope-migration
+status: draft
+updated: 2026-12-13
+source: feat/agentscope-migration
+---
+
+# AgentScope Migration (replace the in-house agent runtime, enable multi-agent)
+
+## [S1] Problem
+
+`llm-core` has its own LLM stack: an OpenAI-compatible client (`LlmClient`, SSE parsing, `IdleWatchdog`), the agent loop (`ToolLoop`), an MCP client with OAuth (`dev.kualu.mcp`), and memory compaction (`MemoryCompressor`). It is expensive and error-prone to maintain. Since 2026-06, 14 of the 38 commits touching `llm-core/src/main` were bug fixes:
+
+| Area | Fixes | Examples |
+|---|---|---|
+| MCP client | ~6 | pagination loops, hanging requests, insecure URLs, stdio env, non-ASCII tool names |
+| Memory / summariser | ~6 | truncation, input bounding, summariser continuing the transcript, lost history |
+| Streaming / usage | ~3 | SSE timeouts, stalled upstreams, usage chunk parsing |
+
+There is a second need: **multi-agent support** (an orchestrator delegating to specialised sub-agents). Building that in-house means writing context hand-off, cancellation, per-agent usage tracking, concurrency limits, nested streaming events and per-agent tool permissions. That is the same kind of code that keeps breaking today, at a larger scale.
+
+The decision: adopt **AgentScope Java** (`io.agentscope`, Apache-2.0, JDK 17+, v2.0.5 as of 2026-11) as the agent runtime. Migrate in stages behind a stable internal interface, with a go/no-go spike first and a runtime switch for rollback at every stage.
+
+## [S2] Design
+
+### [S2.1] Strategy: strangler behind an `AgentRuntime` seam
+
+Today the web layer touches the runtime in exactly one place: `ChatService` builds a `ToolLoop` and calls `run(memory, content, images[, onDelta, onTool])`. The CLI (`ChatConsole`) does the same. That call becomes the seam.
+
+```java
+// llm-core, dev.kualu.llm.runtime
+public interface AgentRuntime {
+    String run(ConversationMemory memory, ChatMessage userTurn, TurnSinks sinks);
+}
+// TurnSinks = onDelta (Consumer<String>), onTool (Consumer<ToolEvent>), and later onAgent (S2.11)
+```
+
+- `LegacyRuntime` wraps the current `ToolLoop` unchanged.
+- `AgentScopeRuntime` is the new implementation and lives in a new module (S2.2).
+- The choice is made per deployment with `agent.runtime=legacy|agentscope` (env `AGENT_RUNTIME`). It defaults to `legacy` until P1 exits and flips to `agentscope` at P5.
+
+Everything outside the runtime stays where it is and keeps working the same way: moderation (`segmentGate`, `gateOutput`), the `synchronized (session.memory())` lock, persistence, token-usage recording, and the SSE contract (`delta` / `tool` / `done` / `moderation` / `error`).
+
+### [S2.2] Module layout and dependency isolation
+
+New Gradle module **`llm-agentscope`** (`include("llm-core", "llm-agentscope", "cli", "web")`):
+
+- It depends on `llm-core` plus `io.agentscope:agentscope-core` and the OpenAI-compatible model extension, all pinned through `agentscope-bom` at one exact **2.0.x** version (decided 2026-12-13; 2.1 is a later, deliberate upgrade gated by the parity suite). Anthropic/Gemini extension modules are added only when those protocols are implemented (S2.3).
+- `llm-core` keeps zero framework dependencies, so `LegacyRuntime` and the parity tests are unaffected and the module stays a clean JPMS module.
+- **JPMS:** If the AgentScope jars resolve as proper or automatic modules without split packages, `llm-agentscope` gets a `module-info.java`. Otherwise it is built on the classpath (no `module-info`). P0 decides which.
+- **Jackson:** Spring Boot 4 ships Jackson 3. If AgentScope needs Jackson 2, both lines coexist (their package names differ: `tools.jackson` vs `com.fasterxml.jackson`). P0 confirms there is no runtime clash.
+- **Reactor:** This module is the only place that subscribes to `Flux`/`Mono`. Nothing reactive leaks across the `AgentRuntime` boundary.
+- `web` and `cli` both depend on `llm-agentscope`, and both move to the new runtime in P1 (decided 2026-12-13). The CLI honours the same `AGENT_RUNTIME` switch.
+
+### [S2.3] Model mapping and provider protocol
+
+**Now (P1): OpenAI-compatible only** (decided 2026-12-13). Every provider row is treated as OpenAI-compatible, which is what all rows are today, so there is no schema change in P1.
+
+- `AgentScopeModelFactory` turns `(LlmProvider, model)` into AgentScope's OpenAI-compatible chat model with the provider's base URL and key. Instances are cached per `(providerId, model, updatedAt)`.
+- The factory has a single `switch` on protocol from day one, so adding a protocol later means adding a case and nothing structural.
+- `LlmSettingsService.listModels` keeps the in-house `GET /models`.
+
+**Later (task PX, when Anthropic/Gemini are needed):**
+
+- Flyway migration adds `agent.llm_providers.protocol text not null default 'openai-compatible'` with a check constraint over the supported values. Existing rows carry over as `openai-compatible`.
+- The admin API and DTOs (`LlmProviderBody` / `LlmProviderResponse`) gain `protocol`, and the frontend provider form gets a protocol select.
+- Add the matching AgentScope extension module and factory case. Model listing for those protocols uses the provider SDK's listing if one exists; otherwise the admin types the models in.
+- The summary model (`agent.memory.summary-provider` / `summary-model`) and `LlmModerator` keep using `LlmClient` until P3. They run single-shot completions with no agent loop.
+
+### [S2.4] Message and tool mapping
+
+| In-house | AgentScope | Notes |
+|---|---|---|
+| `ChatMessage` (system/user/assistant/tool, `toolCalls`, `toolCallId`, `images`) | `Msg` with content blocks (text / image / tool_use / tool_result) | Two-way converter in `MsgMapper`. Images go through `ImageSource.materialize` before mapping. |
+| `AgentTool` (`name`, `description`, `parametersJson`, `execute(String)`) | Toolkit tool with a JSON-schema function definition | `AgentToolAdapter` registers each `AgentTool` dynamically from the per-turn supplier snapshot (same as `ToolLoop.snapshot()`). Wrappers such as `LazyTools` (deferred schema + `LoadSchemaTool`), `McpToolAdapter`, `ExecTool`, `WebSearchTool` and the web `MemoryTools` are registered as-is, with no per-tool special cases. |
+| `ToolEvent.start/end` | tool-call start/result events from `streamEvents()` | `onTool` gets the same `ToolEvent` records. The SSE `tool` payload does not change. |
+| `AssistantTurn.usage` | usage carried on model responses / events | Mapped to `TokenUsage` per model round (S2.7). |
+
+**Exact AgentScope class and method names are confirmed in P0.** The table describes the intended mapping, not verified signatures.
+
+### [S2.5] Behaviour parity contract
+
+These behaviours hold today and are covered by tests. `AgentScopeRuntime` must keep every one of them. Each row becomes a case in the shared parity test suite (S2.13), which runs against both runtimes.
+
+| # | Invariant | Current owner |
+|---|---|---|
+| B1 | The tool policy (`ToolLoop.TOOL_POLICY`) leads the request whenever tools are offered. It is request-only and never stored in memory. | `ToolLoop.runTurn` |
+| B2 | The request preamble (`【用户记忆】` block) comes after the policy and is request-only. | `ToolLoop` `requestPreamble` |
+| B3 | The payload is built from `memory.context()` (folded view), never from `messages()`. | `ToolLoop` |
+| B4 | With no tools offered, the `tools` field is omitted and any hallucinated tool calls are dropped. | `ToolLoop.ask` |
+| B5 | Tool failures and unknown tools come back to the model as `error: ...` text. Nothing escapes the loop. | `ToolLoop.executeTool` |
+| B6 | Round cap: `DEFAULT_MAX_ROUNDS = 30`. Going over raises `LlmException`. | `ToolLoop` |
+| B7 | On failure mid-turn, the completed turns plus the partially streamed text are committed to memory before the exception is rethrown. | `ToolLoop.runTurn` catch |
+| B8 | Memory is committed once per turn with `memory.replaceAll(...)`, in order: user turn, assistant/tool turns, final assistant. | `ToolLoop.commit` |
+| B9 | The assistant message carries the usage of its own round. | `ChatMessage.assistant(..., usage)` |
+| B10 | Deltas are forwarded as they arrive (no buffering to sentence boundaries). The moderation segment gate wraps `onDelta` from the outside. | `LlmClient.completeStream`, `ChatService` |
+| B11 | Idle stall: a stream silent for longer than `idleTimeout` (default 90 s) aborts with `IdleWatchdog.STALL_MESSAGE`. | `IdleWatchdog` |
+| B12 | `TurnTimings` records first-delta time, per-round LLM time, per-tool time and token usage for each round. | `ToolLoop` |
+| B13 | User-facing error text comes from `LlmErrorMessages` (HTTP status mapped to a readable message). | `LlmErrorMessages` |
+| B14 | The tool list is snapshotted once per turn. A duplicate tool name means the first entry wins, with a WARN log. | `ToolLoop.snapshot` |
+
+Where AgentScope's own agent loop cannot express an invariant, `AgentScopeRuntime` drives the loop itself: it calls the AgentScope model and Toolkit directly and does not use `ReActAgent`. **This fallback is acceptable for P1.** The aim is to replace transport and protocol code, not to adopt every abstraction.
+
+### [S2.6] Streaming, threading and cancellation
+
+- SSE turns already run on a virtual thread (`SessionController`: `Thread.ofVirtual().name("chat-sse-" + id)`). `AgentScopeRuntime` subscribes to the event `Flux` and blocks that virtual thread until the stream finishes (`blockLast()`, or a subscriber plus latch). Each text delta goes to `onDelta` on arrival.
+- **Idle timeout (B11):** `Flux.timeout(idleTimeout)` between events, mapped to `LlmException(IdleWatchdog.STALL_MESSAGE)`.
+- **Cancellation:** if the client disconnects, the emitter callback disposes the subscription, which must close the upstream HTTP connection. P0 verifies this.
+- **Errors:** provider and SDK exceptions go through `LlmErrorMessages`. Raw upstream bodies are logged at DEBUG, as today.
+
+### [S2.7] Token usage and timings
+
+- Each model round's usage becomes a `TokenUsage` passed to `TurnTimings.recordTokenUsage`. That keeps `ChatService.recordUsageQuietly`, `agent.token_usage_events` (V16) and `session_message_usage` (V15) unchanged.
+- `TurnTimings.recordLlmRound`, `recordFirstDelta` and `recordTool` are called from event hooks in the same places as in `ToolLoop`.
+- In multi-agent turns (P4), usage is also attributed to an `agentId`. See S2.11.
+
+### [S2.8] Moderation
+
+No change. Moderation wraps the runtime from outside: `gateInput` runs before it, the `segmentGate` wraps `onDelta`, and `gateOutput` / `applyOutputBlock` run after it. `LlmModerator` keeps its own `LlmClient` (see S2.3).
+
+### [S2.9] Memory
+
+- **P1–P2:** `ConversationMemory` stays the single source of truth. The AgentScope agent or loop is stateless per turn: it is seeded from `memory.context()` plus the request-only extras, and its output is committed back through B7/B8. **All framework-side compaction, long-term memory and state stores are turned off.** `MemoryCompressor` keeps running on the request path as it does now.
+- **P3 (evaluation, not a commitment):** compare AgentScope auto-compaction with `MemoryCompressor` on these points:
+  - non-destructive folding: `messages()` keeps the raw turns
+  - the `【历史对话摘要】` marker and its invariants
+  - the two-stage ladder (tool-result digest first, then the fold)
+  - user questions stay recallable
+  - capped summary length and bounded summariser input
+
+  Switch only if all of them can be configured to match. Otherwise keep `MemoryCompressor`, which is still the in-house piece that pays for itself.
+
+### [S2.10] MCP
+
+**P2:** replace `McpConnectionManager`, the transports and `McpSession` with AgentScope's MCP client, **only if** the P2 gap analysis shows it supports or allows injection of everything below:
+
+| Requirement | Today |
+|---|---|
+| stdio servers with `mcp.json` env pass-through | `StdioTransport` |
+| Streamable HTTP, session id, rebuild on 404 | `StreamableHttpTransport` |
+| HTTPS enforced; insecure URLs rejected at save time | `McpServerConfig` / web validation |
+| OAuth (RFC 9728/8414 discovery, PKCE, DCR, refresh) with tokens in Postgres | `dev.kualu.mcp.auth`, `McpTokenStore` |
+| Request timeouts, paginated `tools/list` that stops on a blank or repeated cursor, `list_changed` refresh | `McpSession`, `McpConnectionManager` |
+| Non-ASCII tool-name sanitising with no collisions | `McpToolAdapter` |
+| Per-user servers (V7) | web `McpProperties` + store |
+
+The expected gap is OAuth. In that case `McpAuth` / `OAuthMcpAuth` stay and plug in as a header or token provider, and only the transport and session layer is replaced. Any requirement AgentScope can't meet keeps the in-house component; the spec records that per row.
+
+### [S2.11] Multi-agent (P4)
+
+Shape: an **orchestrator agent** (the user-facing chat) can delegate to **sub-agents** declared in configuration. **The first and only sub-agent shipped in P4 is a code agent** (decided 2026-12-13):
+
+```yaml
+agent:
+  sub-agents:
+    - id: coder
+      description: "Writes, runs and debugs code in the user's workspace; returns a summary of what it did and the result"
+      system-prompt-resource: agents/coder.md
+      provider: ""        # blank = the session's provider
+      model: ""           # blank = the session's model
+      tools: [exec]       # allowlist over the session's tool set
+      max-rounds: 20
+```
+
+**Code agent specifics:**
+
+- **Tools:** `exec` only, in the same mode the session already has. In web mode that is the user's private workspace, with the same sandbox and limits as when the orchestrator calls `exec` directly. The sub-agent gains no capability the user doesn't already have. If the session has no `exec` tool, `coder` is not offered to the orchestrator at all.
+- **Prompt** (`agents/coder.md`, classpath resource next to the tool policy) covers:
+  - work step by step: inspect, change, run, verify
+  - keep command output short (tail and grep long output)
+  - never touch anything outside the workspace
+  - finish with a structured result: what changed, commands run, outcome, open issues
+- **Result to orchestrator:** only that final structured summary, truncated to a cap (e.g. 8k chars). The full trace stays in the logs.
+- **Task contract:** the orchestrator passes a self-contained task string. The coder does not see the chat history (isolation rule below).
+
+**General rules (apply to all sub-agents):**
+
+- **Limits:** delegation depth ≤ 2, at most 3 concurrent sub-agents per turn, a per-sub-agent round cap, and a wall-clock budget per turn.
+- **Isolation:** each sub-agent gets a fresh context of task text plus its own system prompt. It does not see the session memory. Only its final result returns to the orchestrator.
+- **Transcripts: logged only** (decided 2026-12-13). Sub-agent turns are not written to `ConversationMemory` or any store. They go to the structured log (slf4j → logstash/SLS) with `sessionId`, `owner`, `agentId` and a per-delegation `runId`: INFO for start/end and outcome, DEBUG for the full message trace. Persisting them for UI replay is a possible follow-up, not in scope.
+- **Permissions:** a sub-agent's tools are the intersection of its allowlist and the session owner's tools. A sub-agent can never use a tool the user doesn't have.
+- **Usage:** every round records `TokenUsage` with an `agentId`. The turn total (`done.tokenUsage`) includes all agents. `token_usage_events` gains a nullable `agent_id` column (Flyway **V17**).
+- **Streaming:** only the orchestrator's text deltas reach `delta`. Sub-agent activity goes out as a new SSE event `agent` (`{agentId, phase: start|end, task, resultPreview, error}`), and sub-agent tool calls as `tool` events carrying `agentId`. The frontend renders nested activity; older frontends ignore the unknown event.
+- **Moderation:** sub-agent output passes through `gateOutput` before it returns to the orchestrator (text the user sees indirectly).
+- **Cancellation:** disconnecting or cancelling the orchestrator cancels its sub-agents.
+
+### [S2.12] Configuration
+
+| Key | Env | Default | Meaning |
+|---|---|---|---|
+| `agent.runtime` | `AGENT_RUNTIME` | `legacy` (→ `agentscope` at P5) | Runtime selection for web and CLI (S2.1) |
+| `agent.sub-agents` | — | `coder` (S2.11) | Sub-agent definitions. Empty list means multi-agent is off. |
+| `agent.multi-agent.max-depth` / `max-concurrent` / `turn-budget` | `AGENT_MULTI_AGENT_*` | 2 / 3 / 300s | Limits (S2.11) |
+
+The existing `LLM_IDLE_TIMEOUT` and `agent.memory.*` keep their meaning under both runtimes.
+
+### [S2.13] Tests
+
+Following the narrow-test rules in CLAUDE.md: every phase names its exact test classes, and full-suite runs need explicit approval.
+
+- **`AgentRuntimeContractTest`** (abstract, in `llm-core` test fixtures) holds one case per parity invariant B1–B14. It runs against a scripted fake upstream (OpenAI-compatible SSE server, same approach as `LlmClientTest`). `LegacyRuntimeContractTest` (llm-core) and `AgentScopeRuntimeContractTest` (llm-agentscope) extend it. Both must pass for P1 to exit.
+- `MsgMapperTest`, `AgentToolAdapterTest`, `AgentScopeModelFactoryTest`: plain unit tests.
+- CLI: `ChatConsole` wiring test covering the runtime switch (existing CLI test class extended; no new full-suite run).
+- P2: MCP behaviour cases (the S2.10 table) against the existing in-process fake MCP server fixtures.
+- P4: `MultiAgentRuntimeTest` covering limits, permission intersection (`coder` hidden when `exec` is absent), result truncation, usage attribution, cancellation, transcript logging (not persisted) and the `agent` SSE event. `PostgresTokenUsageStoreTest` extended for `agent_id`, plus a V17 migration test.
+- Frontend: `npm run build` once per frontend change.
+- UI smoke (end of P1 and P4): `AGENT_STORE=memory` + `AGENT_RUNTIME=agentscope` + `:web:bootRun`, with the frontend on `npm run dev`, driven by `playwright-cli --browser msedge`.
+
+### [S2.14] Rollout and rollback
+
+1. P1 merges with `agent.runtime=legacy` as the default. `agentscope` gets switched on manually in local and staging environments.
+2. Flip the default to `agentscope` once the parity suite is green and smoke has run for at least a week without regressions in the error log.
+3. Rollback at any point before P5 means setting `AGENT_RUNTIME=legacy`. V17 is additive with a nullable column, so it needs no down-migration.
+4. P5 deletes `LegacyRuntime`, `LlmClient`'s streaming and tool path, `IdleWatchdog`, `ToolCallAccumulator`, `SseContentDeltas` and any MCP code that was replaced. The `GET /models` helper and single-shot `chat` stay if the summariser or moderator still use them.
+
+## [S3] Out of Scope
+
+- AgentScope Studio, A2A protocol, the AgentScope harness's `MEMORY.md` / fact-log memory, and `AgentStateStore` persistence. Session state stays in our Postgres stores.
+- Rewriting moderation (`dev.kualu.llm.moderation`) or semantic memory.
+- Running sub-agents as separate processes or services.
+- Making the web chat path reactive (WebFlux). The runtime blocks on virtual threads.
+
+## Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| A parity invariant (B1–B14) can't be expressed through `ReActAgent` | Behaviour regression | Drive the loop ourselves on top of the AgentScope model and Toolkit (S2.5 fallback) |
+| JPMS or Jackson 2/3 conflict | Build or runtime failure | Isolate in `llm-agentscope`; classpath fallback; P0 gate |
+| Framework churn (1.x → 2.x in about a year) | Upgrade cost | Pin through the BOM. The parity suite is the upgrade test. Upgrade deliberately, never with a floating version. |
+| Upstream bugs we can't patch | Blocked fixes | Thin adapter layer so we can wrap or work around; report upstream; keep `legacy` until P5 |
+| MCP OAuth gap | P2 only partly lands | Keep `dev.kualu.mcp.auth` and inject it (S2.10) |
+| Reactor cancellation doesn't close upstream connections | Leaked connections and cost | P0 gate item; dispose test with the fake upstream |
+
+## Tasks
+
+- [ ] **P0 Spike (go/no-go, ≤ 3 days)**: `llm-agentscope` module on AgentScope 2.0.x with a minimal `AgentScopeRuntime`, one streamed turn with one tool call against the fake upstream and against a real OpenAI-compatible provider from `llm_providers`. **Go criteria:** (1) builds alongside `llm-core`'s JPMS module, (2) no Jackson clash when booted inside `web`, (3) deltas stream as they arrive, (4) per-round usage is available, (5) idle stall aborts, (6) disposing the subscription closes the upstream connection, (7) B1/B2/B7 are expressible, either through hooks or the self-driven loop. Record the verified AgentScope API names in S2.4. **No-go → stop and write up the findings.**
+- [ ] P1.1 `AgentRuntime` + `TurnSinks` + `LegacyRuntime`; switch `ChatService` and `ChatConsole` to the seam with no behaviour change
+- [ ] P1.2 `AgentRuntimeContractTest` (B1–B14) + `LegacyRuntimeContractTest` green
+- [ ] P1.3 `MsgMapper`, `AgentToolAdapter`, `AgentScopeModelFactory` (OpenAI-compatible only)
+- [ ] P1.4 `AgentScopeRuntime`: streaming, idle timeout, cancellation, usage, timings, error mapping; `AgentScopeRuntimeContractTest` green
+- [ ] P1.5 `agent.runtime` switch wired into both web and CLI; CLI wiring test
+- [ ] P1.6 UI smoke (web) + one manual CLI session on `AGENT_RUNTIME=agentscope`
+- [ ] P2.1 MCP gap analysis against the S2.10 table (recorded in this spec)
+- [ ] P2.2 Replace the MCP transport/session layers that pass; keep `McpAuth` injection; MCP behaviour tests green
+- [ ] P3.1 Memory compaction evaluation (S2.9). Decision recorded here; implement only if it is a clear match.
+- [ ] P4.1 Sub-agent config + registry + permission intersection; `coder` definition + `agents/coder.md` prompt
+- [ ] P4.2 Delegation through AgentScope sub-agent primitives with limits, cancellation and result truncation
+- [ ] P4.3 Usage attribution (V17 `agent_id`) + `agent` SSE event + `tool.agentId`; transcript logging (INFO/DEBUG, not persisted)
+- [ ] P4.4 Frontend nested-activity rendering; `MultiAgentRuntimeTest`; UI smoke with a real coding task in the workspace
+- [ ] P5.1 Flip the default to `agentscope`; after the soak period, delete legacy code (S2.14 step 4); update the README
+- [ ] PX (on demand) Anthropic / Gemini protocols: `protocol` column migration, admin API/DTO + frontend select, extension module + factory case (S2.3)
+
+## 已决事项（原「待确认」）
+
+All decided 2026-12-13:
+
+- **Q1 Target version:** AgentScope **2.0.x**, pinned through the BOM. 2.1 is a later, deliberate upgrade gated by the parity suite.
+- **Q2 Providers:** **OpenAI-compatible only** for now, so no schema change in P1. Anthropic/Gemini may come later; the factory is shaped for it and the work is parked as task PX.
+- **Q3 First multi-agent use case:** a **code agent** (`coder`, `exec`-only, S2.11).
+- **Q4 Sub-agent transcripts:** **logged only**, never persisted.
+- **Q5 CLI:** **moves to the new runtime in P1**, together with web.
+
+## 待确认
+
+- None. Any new questions found in P0 are added here.
+
+## Journey log
+
+- 2026-12-13: Spec drafted. Motivation: maintenance cost (14 of 38 `llm-core` commits since 2026-06 were fixes, concentrated in MCP and memory) and multi-agent support. Chose a staged strangler migration over a big-bang rewrite. Memory stays in-house until it has been evaluated.
+- 2026-12-13: Open questions resolved (see 已决事项): 2.0.x, OpenAI-compatible only (the `protocol` column moved out of P1 into PX, so the `agent_id` migration becomes V17), `coder` as the first sub-agent, transcripts logged only, CLI moves in P1.
