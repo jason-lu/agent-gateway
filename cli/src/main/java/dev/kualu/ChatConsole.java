@@ -3,7 +3,7 @@ package dev.kualu;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.memory.ConversationMemory;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.llm.ToolCall;
@@ -19,7 +19,7 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Interactive console over {@link LlmClient}.
+ * Interactive console over {@link ChatModelClient}.
  * Type a message to chat. Use {@code /help} for commands, including the
  * {@code /stream} toggle between streaming and non-streaming replies.
  *
@@ -29,7 +29,7 @@ import java.util.Objects;
  */
 public class ChatConsole {
 
-    private final LlmClient client;
+    private final ChatModelClient client;
     private final BufferedReader in;
     private final PrintStream out;
     private final ConversationMemory memory;
@@ -39,30 +39,30 @@ public class ChatConsole {
     private boolean streaming;
 
     /** Runs without memory compression or tools. */
-    public ChatConsole(LlmClient client, BufferedReader in, PrintStream out, boolean streaming) {
+    public ChatConsole(ChatModelClient client, BufferedReader in, PrintStream out, boolean streaming) {
         this(client, in, out, streaming, null, List.of());
     }
 
     /** @param compressor folds old turns into a summary; {@code null} disables compression */
-    public ChatConsole(LlmClient client, BufferedReader in, PrintStream out, boolean streaming,
+    public ChatConsole(ChatModelClient client, BufferedReader in, PrintStream out, boolean streaming,
                        MemoryCompressor compressor) {
         this(client, in, out, streaming, compressor, List.of());
     }
 
     /** @param tools tools the model may call (e.g. {@code ExecTool}); empty disables tool calling */
-    public ChatConsole(LlmClient client, BufferedReader in, PrintStream out, boolean streaming,
+    public ChatConsole(ChatModelClient client, BufferedReader in, PrintStream out, boolean streaming,
                        MemoryCompressor compressor, List<AgentTool> tools) {
         this(client, in, out, streaming, compressor, () -> tools);
     }
 
     /** @param tools supplies the tool list once per turn (e.g. dynamic MCP tools) */
-    public ChatConsole(LlmClient client, BufferedReader in, PrintStream out, boolean streaming,
+    public ChatConsole(ChatModelClient client, BufferedReader in, PrintStream out, boolean streaming,
                        MemoryCompressor compressor, java.util.function.Supplier<List<AgentTool>> tools) {
         this(client, in, out, streaming, compressor, tools, null);
     }
 
     /** @param moderator content-moderation pipeline; {@code null} disables moderation */
-    public ChatConsole(LlmClient client, BufferedReader in, PrintStream out, boolean streaming,
+    public ChatConsole(ChatModelClient client, BufferedReader in, PrintStream out, boolean streaming,
                        MemoryCompressor compressor, java.util.function.Supplier<List<AgentTool>> tools,
                        dev.kualu.llm.moderation.ContentModerator moderator) {
         this.client = Objects.requireNonNull(client, "client");

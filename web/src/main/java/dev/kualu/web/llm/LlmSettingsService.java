@@ -1,14 +1,20 @@
 package dev.kualu.web.llm;
 
+import dev.kualu.agentscope.ChatModelClientFactory;
+import dev.kualu.agentscope.LlmRuntime;
 import dev.kualu.http.HttpClient;
 import dev.kualu.http.HttpClientException;
 import dev.kualu.llm.LlmException;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
 import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.web.chat.LlmNotConfiguredException;
 import dev.kualu.web.chat.UpstreamLlmException;
 import dev.kualu.web.config.LlmProperties;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -34,6 +40,8 @@ import java.util.UUID;
 @Service
 public class LlmSettingsService {
 
+    private static final Logger log = LoggerFactory.getLogger(LlmSettingsService.class);
+
     private final LlmProviderStore store;
     private final UserLlmPreferenceStore preferences;
     private final LlmProperties env;
@@ -41,6 +49,9 @@ public class LlmSettingsService {
 
     /** Shared across every upstream: one pool, whichever provider a turn picks. */
     private final HttpClient http = new HttpClient();
+
+    /** Chat-turn clients per {@code llm.runtime}; owns the shared AgentScope transport. */
+    private final ChatModelClientFactory chatClients;
 
     public LlmSettingsService(
             LlmProviderStore store,
@@ -51,6 +62,16 @@ public class LlmSettingsService {
         this.preferences = preferences;
         this.env = env;
         this.imageSource = imageSource;
+        // Fails startup on an unknown AGENT_RUNTIME instead of on the first turn.
+        LlmRuntime runtime = LlmRuntime.parse(env.runtime());
+        this.chatClients = new ChatModelClientFactory(runtime, http, imageSource, idleTimeout());
+        log.info("LLM chat runtime: {}", runtime.id());
+    }
+
+    /** Releases the shared AgentScope transport, if one was ever built. */
+    @PreDestroy
+    void close() {
+        chatClients.close();
     }
 
     // ---------------------------------------------------------------- admin
@@ -154,13 +175,14 @@ public class LlmSettingsService {
     // ---------------------------------------------------------------- turns
 
     /**
-     * The client one turn should use: the requested (provider, model) when it is
+     * The client one chat turn should use: the requested (provider, model) when it is
      * still on offer, else the owner's saved choice, else the primary's default.
-     * {@code null} when no provider is configured at all.
+     * Built for the configured {@code llm.runtime}. {@code null} when no provider is
+     * configured at all.
      */
-    public LlmClient clientFor(String owner, String providerId, String model) {
+    public ChatModelClient clientFor(String owner, String providerId, String model) {
         Resolved resolved = resolve(owner, providerId, model);
-        return resolved == null ? null : client(resolved.provider(), resolved.model());
+        return resolved == null ? null : chatClients.create(config(resolved.provider(), resolved.model()));
     }
 
     /** The deployment default — the primary provider's default model. */
@@ -226,10 +248,17 @@ public class LlmSettingsService {
         return store.findAll().stream().filter(LlmProvider::primary).findFirst().orElse(null);
     }
 
+    /** In-house client: the summariser and LLM moderation stay on it until spec P3. */
     private LlmClient client(LlmProvider provider, String model) {
-        return new LlmClient(http,
-                new LlmConfig(provider.baseUrl(), provider.apiKey(), model, Duration.ofSeconds(env.idleTimeoutSeconds())),
-                imageSource);
+        return new LlmClient(http, config(provider, model), imageSource);
+    }
+
+    private LlmConfig config(LlmProvider provider, String model) {
+        return new LlmConfig(provider.baseUrl(), provider.apiKey(), model, idleTimeout());
+    }
+
+    private Duration idleTimeout() {
+        return Duration.ofSeconds(env.idleTimeoutSeconds());
     }
 
     private LlmProvider require(String id) {

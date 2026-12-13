@@ -21,9 +21,9 @@ import java.util.stream.StreamSupport;
  * stream {@code reasoning_content} while thinking, which the delta parser filters
  * out, so a quiet answer pane does not mean a dead upstream.
  */
-final class IdleWatchdog {
+public final class IdleWatchdog {
 
-    static final String STALL_MESSAGE = "大模型长时间未响应，已中断本次回答";
+    public static final String STALL_MESSAGE = "大模型长时间未响应，已中断本次回答";
 
     private static final long POLL_INTERVAL_MS = 250;
 

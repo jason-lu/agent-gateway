@@ -54,6 +54,6 @@ class LlmProviderSeederTest {
     }
 
     private static LlmProperties env(String baseUrl, String apiKey, String model) {
-        return new LlmProperties(baseUrl, apiKey, model, 90);
+        return new LlmProperties(baseUrl, apiKey, model, 90, "legacy");
     }
 }

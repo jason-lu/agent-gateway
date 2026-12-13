@@ -37,7 +37,7 @@ import java.util.stream.Stream;
  * <p>Pass a full {@link List} of {@link ChatMessage} for multi-turn memory; the
  * single-{@link String} overloads send only one user message.
  */
-public class LlmClient {
+public class LlmClient implements ChatModelClient {
 
     private final HttpClient http;
     private final LlmConfig config;
@@ -130,6 +130,7 @@ public class LlmClient {
         return List.copyOf(ids);
     }
 
+    @Override
     public LlmConfig config() {
         return config;
     }
@@ -159,6 +160,7 @@ public class LlmClient {
      * Sends the given conversation turns with the tool definitions and returns the
      * completed turn: the reply text plus any tool calls the model requested.
      */
+    @Override
     public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools) {
         return complete(messages, tools, null);
     }
@@ -167,6 +169,7 @@ public class LlmClient {
      * Like {@link #complete(List, List)} with an output-token cap.
      * {@code maxTokens} of {@code null} leaves the cap to the provider default.
      */
+    @Override
     public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools, Integer maxTokens) {
         HttpResponse<String> response =
                 http.post(completionsUrl(), headers(false), requestJson(messages, false, tools, maxTokens));
@@ -221,6 +224,7 @@ public class LlmClient {
      * report once, at the end, have that one taken; per-chunk cumulative reports
      * resolve to their final value).
      */
+    @Override
     public AssistantTurn completeStream(List<ChatMessage> messages, List<ToolSpec> tools, Consumer<String> onDelta) {
         Objects.requireNonNull(onDelta, "onDelta");
         StringBuilder full = new StringBuilder();

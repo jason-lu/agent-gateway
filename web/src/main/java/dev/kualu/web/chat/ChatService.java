@@ -5,7 +5,7 @@ import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.ToolSpec;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.memory.ContextBreakdown;
 import dev.kualu.llm.memory.MemoryCompressor;
@@ -207,7 +207,7 @@ public class ChatService {
      * run(), and the semantic-memory preamble (policy + {@code 【用户记忆】} block)
      * is rebuilt per request — request-only, never stored.
      */
-    private ToolLoop toolLoop(String owner, LlmClient client, String userContent) {
+    private ToolLoop toolLoop(String owner, ChatModelClient client, String userContent) {
         return new ToolLoop(client, () -> toolsFor(owner),
                 () -> semanticMemory.preamble(owner, userContent));
     }
@@ -222,7 +222,7 @@ public class ChatService {
      * and then to the primary provider's default model.
      */
     public String chat(Session session, String content, List<String> images, String providerId, String model) {
-        LlmClient client = requireLlm(session.owner(), providerId, model);
+        ChatModelClient client = requireLlm(session.owner(), providerId, model);
         // Captured up front: an inline compressor (tests) rebinds the thread-local
         // collector, but this reference keeps the turn's totals readable.
         TurnTimings collector = TurnTimings.current();
@@ -246,7 +246,7 @@ public class ChatService {
 
     public String chatStream(Session session, String content, List<String> images, String providerId, String model,
             Consumer<String> onDelta, Consumer<ToolEvent> onTool) {
-        LlmClient client = requireLlm(session.owner(), providerId, model);
+        ChatModelClient client = requireLlm(session.owner(), providerId, model);
         // See chat(): the inline compressor rebinds the thread-local, not this reference.
         TurnTimings collector = TurnTimings.current();
         synchronized (session.memory()) {
@@ -648,8 +648,8 @@ public class ChatService {
      * else the owner's saved choice, else the primary's default. Admin provider
      * edits take effect without a restart.
      */
-    private LlmClient requireLlm(String owner, String providerId, String model) {
-        LlmClient client = llmSettings.clientFor(owner, providerId, model);
+    private ChatModelClient requireLlm(String owner, String providerId, String model) {
+        ChatModelClient client = llmSettings.clientFor(owner, providerId, model);
         if (client == null) {
             throw new LlmNotConfiguredException("LLM is not configured");
         }

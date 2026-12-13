@@ -5,12 +5,12 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 /** Formats HTTP and API error payloads into readable {@link LlmException} messages. */
-final class LlmErrorMessages {
+public final class LlmErrorMessages {
 
     private LlmErrorMessages() {
     }
 
-    static String forHttp(int status, String body) {
+    public static String forHttp(int status, String body) {
         String base = "LLM request failed with HTTP " + status + describeStatus(status);
         try {
             JsonElement parsed = JsonParser.parseString(body.isBlank() ? "null" : body);
