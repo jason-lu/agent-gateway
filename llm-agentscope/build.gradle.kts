@@ -35,6 +35,9 @@ dependencies {
     implementation("io.agentscope:agentscope-core") { excludeUnused() }
     implementation("io.agentscope:agentscope-extensions-model-openai") { excludeUnused() }
     implementation("org.slf4j:slf4j-api:2.0.17")
+    // MCP client (P2.2, spec S2.10). Used directly, not through AgentScope's wrapper; pinned to
+    // the version agentscope-core 2.0.5 already pulls in so there is only one on the classpath.
+    implementation("io.modelcontextprotocol.sdk:mcp:0.17.2")
 
     testImplementation(platform("org.junit:junit-bom:6.0.0"))
     testImplementation("org.junit.jupiter:junit-jupiter")

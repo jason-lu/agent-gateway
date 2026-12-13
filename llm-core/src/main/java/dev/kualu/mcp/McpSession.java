@@ -32,7 +32,7 @@ import java.util.function.Consumer;
  * negotiation, request/response correlation, and notification dispatch. Tool access
  * ({@code tools/list}, {@code tools/call}) is exposed directly.
  */
-public final class McpSession implements AutoCloseable {
+public final class McpSession implements McpConnection {
 
     /** Newest first; the server picks one during {@code initialize}. */
     public static final List<String> SUPPORTED_PROTOCOL_VERSIONS =
@@ -215,7 +215,14 @@ public final class McpSession implements AutoCloseable {
                 .add(Objects.requireNonNull(handler, "handler"));
     }
 
+    @Override
+    public void onToolsChanged(Runnable handler) {
+        Objects.requireNonNull(handler, "handler");
+        onNotification("notifications/tools/list_changed", params -> handler.run());
+    }
+
     /** Registers a handler run once when the session ends (close or transport loss). */
+    @Override
     public void onClose(Runnable handler) {
         closeHandlers.add(Objects.requireNonNull(handler, "handler"));
     }
@@ -229,6 +236,7 @@ public final class McpSession implements AutoCloseable {
      * {@code ""}); a repeated cursor or more than {@link #MAX_TOOL_PAGES} pages
      * also ends the listing instead of re-requesting forever.
      */
+    @Override
     public List<McpRemoteTool> listTools(Duration timeout) {
         List<McpRemoteTool> tools = new ArrayList<>();
         Set<String> seenCursors = new HashSet<>();
@@ -274,6 +282,7 @@ public final class McpSession implements AutoCloseable {
     }
 
     /** Calls a tool and returns its raw result ({@code content} + {@code isError}). */
+    @Override
     public McpCallResult callTool(String name, JsonObject arguments, Duration timeout) {
         JsonObject params = new JsonObject();
         params.addProperty("name", Objects.requireNonNull(name, "name"));
@@ -290,6 +299,7 @@ public final class McpSession implements AutoCloseable {
         return new McpCallResult(content, error, structured);
     }
 
+    @Override
     public String protocolVersion() {
         return protocolVersion;
     }
@@ -298,10 +308,12 @@ public final class McpSession implements AutoCloseable {
         return serverCapabilities;
     }
 
+    @Override
     public String serverName() {
         return serverName;
     }
 
+    @Override
     public boolean isOpen() {
         return open && transport.isOpen();
     }

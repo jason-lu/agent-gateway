@@ -5,6 +5,7 @@ import dev.kualu.llm.tools.ExecTool;
 import dev.kualu.llm.tools.WebSearchTool;
 import dev.kualu.agentscope.ChatModelClientFactory;
 import dev.kualu.agentscope.LlmRuntime;
+import dev.kualu.agentscope.mcp.SdkMcpSessionFactory;
 import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
 import dev.kualu.llm.client.LlmClient;
@@ -53,8 +54,11 @@ public class Main {
 
         LlmClient client = LlmClient.fromEnvironment();
         LlmRuntime runtime;
+        LlmRuntime mcpRuntime;
         try {
-            runtime = runtime(System.getenv("AGENT_RUNTIME"), LlmConfig.loadDotEnv(Path.of(".env")));
+            Map<String, String> dotenv = LlmConfig.loadDotEnv(Path.of(".env"));
+            runtime = runtime(System.getenv("AGENT_RUNTIME"), dotenv);
+            mcpRuntime = runtime("AGENT_MCP_RUNTIME", System.getenv("AGENT_MCP_RUNTIME"), dotenv);
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             return;
@@ -71,7 +75,7 @@ public class Main {
             log.warn("content moderation disabled by --no-moderation: nothing filters input or output");
         }
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-        McpConnectionManager mcp = mcpManager();
+        McpConnectionManager mcp = mcpManager(mcpRuntime);
         List<AgentTool> staticTools = new ArrayList<>();
         staticTools.addAll(execTools());
         staticTools.addAll(webSearchTools());
@@ -94,10 +98,15 @@ public class Main {
      * @throws IllegalArgumentException for an unknown value
      */
     static LlmRuntime runtime(String processEnv, Map<String, String> dotenv) {
+        return runtime("AGENT_RUNTIME", processEnv, dotenv);
+    }
+
+    /** Same precedence for any runtime switch ({@code AGENT_RUNTIME}, {@code AGENT_MCP_RUNTIME}). */
+    static LlmRuntime runtime(String key, String processEnv, Map<String, String> dotenv) {
         if (processEnv != null && !processEnv.isBlank()) {
             return LlmRuntime.parse(processEnv);
         }
-        return LlmRuntime.parse(dotenv.get("AGENT_RUNTIME"));
+        return LlmRuntime.parse(dotenv.get(key));
     }
 
     /**
@@ -127,8 +136,11 @@ public class Main {
         return new dev.kualu.llm.moderation.ContentModerator(lexicon, classifier, policy);
     }
 
-    /** Builds the MCP manager from {@code AGENT_MCP_*} and the {@code mcp.json} file. */
-    static McpConnectionManager mcpManager() {
+    /**
+     * Builds the MCP manager from {@code AGENT_MCP_*} and the {@code mcp.json} file;
+     * {@code runtime} ({@code AGENT_MCP_RUNTIME}) picks the in-house or the SDK MCP stack.
+     */
+    static McpConnectionManager mcpManager(LlmRuntime runtime) {
         if (!Boolean.parseBoolean(envOr("AGENT_MCP_ENABLED", "true"))) {
             log.info("mcp configured: enabled=false");
             return new McpConnectionManager(List.of());
@@ -141,7 +153,10 @@ public class Main {
                 McpConnectionManager.DEFAULT_HANDSHAKE_TIMEOUT,
                 Duration.ofSeconds(Long.parseLong(envOr("AGENT_MCP_TIMEOUT", "60"))),
                 Integer.parseInt(envOr("AGENT_MCP_OUTPUT_LIMIT", "3000")),
-                Duration.ofSeconds(Long.parseLong(envOr("AGENT_MCP_REFRESH", "300"))));
+                Duration.ofSeconds(Long.parseLong(envOr("AGENT_MCP_REFRESH", "300"))),
+                null,
+                SdkMcpSessionFactory.forRuntime(runtime));
+        log.info("mcp runtime: {}", runtime.id());
         manager.start();
         return manager;
     }

@@ -179,7 +179,9 @@ public class UserMcpRegistry implements AutoCloseable {
                 McpConnectionManager.DEFAULT_HANDSHAKE_TIMEOUT,
                 Duration.ofSeconds(properties.defaultTimeoutSeconds()),
                 properties.outputLimit(),
-                Duration.ofSeconds(properties.refreshSeconds()));
+                Duration.ofSeconds(properties.refreshSeconds()),
+                null,
+                properties.sessionFactory());
         // Background warm-up: listing connection states must never wait on handshakes.
         manager.startAsync();
         return manager;
