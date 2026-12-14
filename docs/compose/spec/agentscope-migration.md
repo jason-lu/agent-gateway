@@ -1,7 +1,7 @@
 ---
 feature: agentscope-migration
 status: draft
-updated: 2026-12-13
+updated: 2026-12-14
 source: feat/agentscope-migration
 ---
 
@@ -131,6 +131,28 @@ No change. Moderation wraps the runtime from outside: `gateInput` runs before it
   - capped summary length and bounded summariser input
 
   Switch only if all of them can be configured to match. Otherwise keep `MemoryCompressor`, which is still the in-house piece that pays for itself.
+
+#### P3.1 evaluation (2026-12-14, AgentScope 2.0.5, read from source)
+
+**Where compaction lives:** not in `agentscope-core`. Core's only "summary" is `ReActAgent.summarizing()`, which wraps up a turn that hit max iterations. `Model.getContextWindowSize()` exists but nothing in core reads it. Conversation compaction is in **`agentscope-harness`**: `ConversationCompactor` (about 840 lines), driven by `CompactionMiddleware` (`HarnessAgent` middleware), plus `ToolResultEvictionMiddleware`. The BOM's `mem0` / `memory-bailian` / `reme` modules are long-term memory backed by external services (out of scope, S3).
+
+**How it works:** (1) non-LLM reductions: tool-call arguments truncated, and older tool results over 2,000 chars cut to a head-and-tail preview (the newest 40k tokens of tool output are protected); (2) if the message count (default 50) or token count (default window − 20k) still trips the trigger, one LLM call summarises the prefix; (3) the agent's working context is **replaced** with `[summary USER msg] + tail`. Optionally the prefix is offloaded to a session JSONL file and/or flushed to its `MEMORY.md` long-term store first.
+
+| S2.9 criterion | Harness `ConversationCompactor` | Verdict |
+|---|---|---|
+| Non-destructive: `messages()` keeps raw turns | `state.contextMutable().clear(); addAll(compacted)`. Raw turns survive only in the optional JSONL offload on the harness filesystem, not in our Postgres history | **Fail** |
+| `【历史对话摘要】` marker and its invariants | Fixed **USER** message named `__compaction_summary__` with a hard-coded English preamble (`buildSummaryMessage` is private static). Ours is a system message recognised by prefix; context is `[system][summary][tail]` | **Fail** (not configurable) |
+| Two-stage ladder (tool digest, then fold) | Also a ladder, but stage 1 is a mechanical head/tail cut, not an LLM digest. It loses more than our `【工具结果摘要】` digests, and the summary only sees 600-char previews | **Partial** |
+| User questions stay recallable | Prompt is configurable (default: intent / summary / artifacts / next steps). The cutoff only avoids splitting assistant↔tool pairs and does **not** align the tail to a `user` turn, so the tail can open mid-run | **Partial** |
+| Capped summary length, bounded summariser input | No summary cap (a summary is rejected only if it stops at the provider token limit). Input is the whole prefix: user/assistant text is unabbreviated and there is no `FOLD_INPUT_CHARS` equivalent | **Fail** |
+
+Further mismatches: token estimates are `chars / CHARS_PER_TOKEN` with no CJK weighting, which badly undercounts Chinese, and images count as minimal overhead. Ours prefers the measured `usage.promptTokens`, weights CJK at about 1 token per char and images at 850. The compactor also needs `RuntimeContext` + `MemoryFlushManager` and would pull in `agentscope-harness` (a new dependency tree) only for this.
+
+**Decision: keep `MemoryCompressor`.** It stays in-house permanently, not as a stopgap. Ideas worth borrowing later, each optional and on its own merits:
+- a free non-LLM pre-pass (head/tail cut of huge tool results) before the LLM digest
+- rejecting a summary whose `finish_reason` is `length` instead of storing a truncated one
+
+**Follow-up (P3.2):** `MemoryCompressor` calls only `complete(messages, tools, maxTokens)`, which is already on `ChatModelClient`. Retyping its supplier from `LlmClient` to `ChatModelClient` lets the summariser run on the AgentScope transport under `AGENT_RUNTIME`, so P5 can shrink `LlmClient` further. `LlmModerator` is the same shape.
 
 ### [S2.10] MCP
 
@@ -340,7 +362,8 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
   - **Rollback, MCP only:** set `AGENT_MCP_RUNTIME=legacy` in `/opt/personal-assistant/.env` and `sudo systemctl restart agent-web`. Chat stays on its own switch.
   - **Rollback, full code:** restore `agent-web-1.0-SNAPSHOT.jar.pre-mcp` and `.env.pre-mcp` (the release before #7, still on the chat trial), then restart.
   - **Exit criteria:** about a week with no MCP errors attributable to the SDK and tool calls working as before. Then flip the default with P5.1.
-- [ ] P3.1 Memory compaction evaluation (S2.9). Decision recorded here; implement only if it is a clear match.
+- [x] P3.1 Memory compaction evaluation (2026-12-14, S2.9): **keep `MemoryCompressor`.** AgentScope's compaction lives in `agentscope-harness`, and it is destructive, uses a fixed user-role summary, and has no summary cap or input bound
+- [ ] P3.2 Summariser and LLM moderator on `ChatModelClient` (switch with `AGENT_RUNTIME`), so P5 can drop more of `LlmClient`
 - [ ] P4.1 Sub-agent config + registry + permission intersection; `coder` definition + `agents/coder.md` prompt
 - [ ] P4.2 Delegation through AgentScope sub-agent primitives with limits, cancellation and result truncation
 - [ ] P4.3 Usage attribution (V17 `agent_id`) + `agent` SSE event + `tool.agentId`; transcript logging (INFO/DEBUG, not persisted)
@@ -370,3 +393,4 @@ All decided 2026-12-13:
 - 2026-12-13: P2.1 MCP gap analysis: AgentScope's MCP layer is a thin wrapper over MCP Java SDK 0.17.2, so P2.2 targets the SDK directly. Only the protocol layer (~860 lines) is replaceable; OAuth, reconnect, naming and config stay in-house. The SDK's OAuth 401 handling is the main gap.
 - 2026-12-13: P2.2 done with option (b). The probes turned up three gaps the source reading missed: a 401 carries no status at all (so it is detected on the wire by a recording `HttpClient`, not by message parsing), the stdio client offers only protocol `2024-11-05`, and the SDK drops top-level schema keywords. All shimmed except a non-JSON stdout line killing a stdio connection. New independent switch `AGENT_MCP_RUNTIME` (default legacy).
 - 2026-12-13: PR #7 merged; MCP trial started in production (P2.3) alongside the chat trial. The office server came up on the SDK stack with 20 tools and protocol 2025-11-25.
+- 2026-12-14: P3.1: keep `MemoryCompressor`. Core has no compaction; the harness's `ConversationCompactor` fails non-destructive folding, the summary marker and the bounded summary/input criteria. Memory joins OAuth, reconnect and naming as permanently in-house. Added P3.2 (summariser and moderator onto `ChatModelClient`).
