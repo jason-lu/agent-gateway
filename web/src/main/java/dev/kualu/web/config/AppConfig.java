@@ -3,8 +3,8 @@ package dev.kualu.web.config;
 import tools.jackson.databind.ObjectMapper;
 import dev.kualu.llm.tools.ExecTool;
 import dev.kualu.llm.tools.WebSearchTool;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
-import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.mcp.McpConnectionManager;
 import dev.kualu.mcp.McpServerConfig;
@@ -305,7 +305,7 @@ public class AppConfig {
                 properties.summaryProvider(), properties.summaryModel());
         return new MemoryCompressor(
                 () -> {
-                    LlmClient summary = llmSettings.clientForModel(properties.summaryProvider(), properties.summaryModel());
+                    ChatModelClient summary = llmSettings.clientForModel(properties.summaryProvider(), properties.summaryModel());
                     return summary != null ? summary : llmSettings.defaultClient();
                 },
                 properties.maxTokens(), properties.keepTokens(), properties.instruction(),

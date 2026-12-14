@@ -67,7 +67,7 @@ New Gradle module **`llm-agentscope`** (`include("llm-core", "llm-agentscope", "
 - Flyway migration adds `agent.llm_providers.protocol text not null default 'openai-compatible'` with a check constraint over the supported values. Existing rows carry over as `openai-compatible`.
 - The admin API and DTOs (`LlmProviderBody` / `LlmProviderResponse`) gain `protocol`, and the frontend provider form gets a protocol select.
 - Add the matching AgentScope extension module and factory case. Model listing for those protocols uses the provider SDK's listing if one exists; otherwise the admin types the models in.
-- The summary model (`agent.memory.summary-provider` / `summary-model`) and `LlmModerator` keep using `LlmClient` until P3. They run single-shot completions with no agent loop.
+- The summary model (`agent.memory.summary-provider` / `summary-model`) and `LlmModerator` run single-shot completions with no agent loop. Since P3.2 they take a `ChatModelClient` and follow `AGENT_RUNTIME` like chat turns.
 
 ### [S2.4] Message and tool mapping
 
@@ -257,7 +257,7 @@ agent:
 
 | Key | Env | Default | Meaning |
 |---|---|---|---|
-| `llm.runtime` (spec draft said `agent.runtime`; it lives with the other `llm.*` keys) | `AGENT_RUNTIME` | `legacy` (→ `agentscope` at P5) | Chat-turn backend for web and CLI (S2.1). Summariser and LLM moderation stay in-house until P3 |
+| `llm.runtime` (spec draft said `agent.runtime`; it lives with the other `llm.*` keys) | `AGENT_RUNTIME` | `legacy` (→ `agentscope` at P5) | Backend for every LLM call in web and CLI: chat turns (S2.1), and since P3.2 the memory summariser and LLM moderation |
 | `agent.tools.mcp.runtime` | `AGENT_MCP_RUNTIME` | `legacy` (→ `agentscope` at P5) | MCP client stack (S2.10, P2.2); independent of `llm.runtime` |
 | `agent.sub-agents` | — | `coder` (S2.11) | Sub-agent definitions. Empty list means multi-agent is off. |
 | `agent.multi-agent.max-depth` / `max-concurrent` / `turn-budget` | `AGENT_MULTI_AGENT_*` | 2 / 3 / 300s | Limits (S2.11) |

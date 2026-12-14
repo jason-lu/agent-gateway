@@ -3,7 +3,7 @@ package dev.kualu.llm.moderation;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.kualu.llm.ChatMessage;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,7 +50,7 @@ public final class LlmModerator implements TextModerator {
              "severity":"HIGH|MEDIUM|LOW","confidence":0.0到1.0,"reason":"简短理由"}
             """;
 
-    private final Supplier<LlmClient> client;
+    private final Supplier<ChatModelClient> client;
     private final Duration timeout;
     private final double confidenceThreshold;
     private final ModerationPolicy policy;
@@ -64,13 +64,13 @@ public final class LlmModerator implements TextModerator {
      * @param timeout             per-call ceiling; on expiry the call is cancelled and degrades
      * @param confidenceThreshold verdicts below this confidence are "unsure" → FLAG, not BLOCK
      */
-    public LlmModerator(Supplier<LlmClient> client, Duration timeout, double confidenceThreshold,
+    public LlmModerator(Supplier<ChatModelClient> client, Duration timeout, double confidenceThreshold,
             ModerationPolicy policy) {
         this(client, timeout, confidenceThreshold, policy, newExecutor());
     }
 
     /** Visible for tests: inject the executor. */
-    LlmModerator(Supplier<LlmClient> client, Duration timeout, double confidenceThreshold,
+    LlmModerator(Supplier<ChatModelClient> client, Duration timeout, double confidenceThreshold,
             ModerationPolicy policy, ExecutorService executor) {
         this.client = Objects.requireNonNull(client, "client");
         this.timeout = Objects.requireNonNull(timeout, "timeout");
@@ -116,7 +116,7 @@ public final class LlmModerator implements TextModerator {
         if (System.currentTimeMillis() < breakerOpenUntil) {
             return Optional.empty();
         }
-        LlmClient llm = client.get();
+        ChatModelClient llm = client.get();
         if (llm == null) {
             recordFailure();
             return Optional.empty();
@@ -126,7 +126,7 @@ public final class LlmModerator implements TextModerator {
                 ChatMessage.system(SYSTEM_PROMPT),
                 ChatMessage.user("方向: " + (direction == Direction.INPUT ? "用户输入" : "模型输出")
                         + "\n文本: " + truncated));
-        Future<String> future = executor.submit(() -> llm.chat(prompt));
+        Future<String> future = executor.submit(() -> llm.complete(prompt, List.of()).content());
         try {
             String reply = future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
             ModerationVerdict verdict = parseVerdict(reply);

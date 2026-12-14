@@ -1,7 +1,9 @@
 package dev.kualu.llm.moderation;
 
+import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.ChatMessage;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.ToolSpec;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.LlmConfig;
 import org.junit.jupiter.api.Test;
 
@@ -11,6 +13,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -18,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LlmModeratorTest {
 
-    static final class StubLlm extends LlmClient {
+    static final class StubLlm implements ChatModelClient {
         final List<List<ChatMessage>> calls = new ArrayList<>();
         String reply = """
                 {"category":"NONE","severity":"LOW","confidence":1.0,"reason":"clean"}
@@ -26,12 +29,19 @@ class LlmModeratorTest {
         RuntimeException failure;
         long delayMs;
 
-        StubLlm() {
-            super(new LlmConfig("http://localhost", "key", "model"));
+        @Override
+        public LlmConfig config() {
+            return new LlmConfig("http://localhost", "key", "model");
         }
 
         @Override
-        public String chat(List<ChatMessage> messages, Integer maxTokens) {
+        public AssistantTurn completeStream(List<ChatMessage> messages, List<ToolSpec> tools,
+                Consumer<String> onDelta) {
+            throw new UnsupportedOperationException("the classifier never streams");
+        }
+
+        @Override
+        public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools, Integer maxTokens) {
             calls.add(List.copyOf(messages));
             if (delayMs > 0) {
                 try {
@@ -43,7 +53,7 @@ class LlmModeratorTest {
             if (failure != null) {
                 throw failure;
             }
-            return reply;
+            return new AssistantTurn(reply, List.of());
         }
     }
 

@@ -13,7 +13,7 @@ import dev.kualu.llm.moderation.ModerationMessages;
 import dev.kualu.llm.moderation.ModerationPolicy;
 import dev.kualu.llm.moderation.NormalizedText;
 import dev.kualu.llm.moderation.SegmentGate;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.web.llm.LlmSettingsService;
 import jakarta.annotation.PreDestroy;
@@ -101,7 +101,7 @@ public class ModerationService {
         if (properties.llm().enabled()) {
             classifier = new LlmModerator(
                     () -> {
-                        LlmClient client = llmSettings.clientForModel(
+                        ChatModelClient client = llmSettings.clientForModel(
                                 properties.llm().provider(), properties.llm().model());
                         return client != null ? client : llmSettings.defaultClient();
                     },

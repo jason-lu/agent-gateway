@@ -4,7 +4,7 @@ import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.ToolCall;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.metrics.TurnTimings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -130,7 +130,7 @@ public final class MemoryCompressor {
 
     private static final Logger log = LoggerFactory.getLogger(MemoryCompressor.class);
 
-    private final Supplier<LlmClient> llm;
+    private final Supplier<ChatModelClient> llm;
     private final int maxTokens;
     private final int keepTokens;
     private final String instruction;
@@ -149,7 +149,7 @@ public final class MemoryCompressor {
      *                        truncated so the request payload stays bounded
      * @throws IllegalArgumentException if the thresholds cannot yield a bounded history
      */
-    public MemoryCompressor(Supplier<LlmClient> llm, int maxTokens, int keepTokens, String instruction,
+    public MemoryCompressor(Supplier<ChatModelClient> llm, int maxTokens, int keepTokens, String instruction,
             int maxSummaryChars) {
         this.llm = Objects.requireNonNull(llm, "llm");
         if (keepTokens < 1) {
@@ -171,12 +171,12 @@ public final class MemoryCompressor {
     }
 
     /** Convenience overload for a fixed client. */
-    public MemoryCompressor(LlmClient llm, int maxTokens, int keepTokens, String instruction,
+    public MemoryCompressor(ChatModelClient llm, int maxTokens, int keepTokens, String instruction,
             int maxSummaryChars) {
         this(fixed(llm), maxTokens, keepTokens, instruction, maxSummaryChars);
     }
 
-    private static Supplier<LlmClient> fixed(LlmClient llm) {
+    private static Supplier<ChatModelClient> fixed(ChatModelClient llm) {
         Objects.requireNonNull(llm, "llm");
         return () -> llm;
     }
@@ -322,7 +322,7 @@ public final class MemoryCompressor {
 
     /** Runs the summarisation call for {@code plan}. The caller decides where it runs (inline or async). */
     public String summarize(FoldPlan plan) {
-        LlmClient client = llm.get();
+        ChatModelClient client = llm.get();
         if (client == null) {
             throw new LlmException("LLM is not configured");
         }
@@ -442,7 +442,7 @@ public final class MemoryCompressor {
      * call failure — the caller decides what that means for the rest of the ladder.
      */
     public Map<String, String> summarizeToolDigest(ToolDigestPlan plan) {
-        LlmClient client = llm.get();
+        ChatModelClient client = llm.get();
         if (client == null) {
             throw new LlmException("LLM is not configured");
         }
