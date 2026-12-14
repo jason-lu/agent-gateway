@@ -45,12 +45,11 @@ public class LlmSettingsService {
     private final LlmProviderStore store;
     private final UserLlmPreferenceStore preferences;
     private final LlmProperties env;
-    private final ImageSource imageSource;
 
     /** Shared across every upstream: one pool, whichever provider a turn picks. */
     private final HttpClient http = new HttpClient();
 
-    /** Chat-turn clients per {@code llm.runtime}; owns the shared AgentScope transport. */
+    /** Every LLM client per {@code llm.runtime}; owns the shared AgentScope transport. */
     private final ChatModelClientFactory chatClients;
 
     public LlmSettingsService(
@@ -61,7 +60,6 @@ public class LlmSettingsService {
         this.store = store;
         this.preferences = preferences;
         this.env = env;
-        this.imageSource = imageSource;
         // Fails startup on an unknown AGENT_RUNTIME instead of on the first turn.
         LlmRuntime runtime = LlmRuntime.parse(env.runtime());
         this.chatClients = new ChatModelClientFactory(runtime, http, imageSource, idleTimeout());
@@ -182,11 +180,14 @@ public class LlmSettingsService {
      */
     public ChatModelClient clientFor(String owner, String providerId, String model) {
         Resolved resolved = resolve(owner, providerId, model);
-        return resolved == null ? null : chatClients.create(config(resolved.provider(), resolved.model()));
+        return resolved == null ? null : client(resolved.provider(), resolved.model());
     }
 
-    /** The deployment default — the primary provider's default model. */
-    public LlmClient defaultClient() {
+    /**
+     * The deployment default — the primary provider's default model. Built for the
+     * configured {@code llm.runtime}, like {@link #clientFor}.
+     */
+    public ChatModelClient defaultClient() {
         LlmProvider primary = primary();
         return primary == null ? null : client(primary, primary.defaultModel());
     }
@@ -195,9 +196,10 @@ public class LlmSettingsService {
      * The client for an explicitly configured model (e.g. the memory summariser):
      * the named provider's model when both are set and still on offer, else any
      * provider offering the model (primary first), else {@code null}. Unlike
-     * {@link #clientFor} this never falls back to a user's saved preference.
+     * {@link #clientFor} this never falls back to a user's saved preference. Built
+     * for the configured {@code llm.runtime}.
      */
-    public LlmClient clientForModel(String providerId, String model) {
+    public ChatModelClient clientForModel(String providerId, String model) {
         if (model == null || model.isBlank()) {
             return null;
         }
@@ -248,9 +250,9 @@ public class LlmSettingsService {
         return store.findAll().stream().filter(LlmProvider::primary).findFirst().orElse(null);
     }
 
-    /** In-house client: the summariser and LLM moderation stay on it until spec P3. */
-    private LlmClient client(LlmProvider provider, String model) {
-        return new LlmClient(http, config(provider, model), imageSource);
+    /** Every turn, summariser and moderation client follows {@code llm.runtime} (spec P3.2). */
+    private ChatModelClient client(LlmProvider provider, String model) {
+        return chatClients.create(config(provider, model));
     }
 
     private LlmConfig config(LlmProvider provider, String model) {

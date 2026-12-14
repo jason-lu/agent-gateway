@@ -6,6 +6,7 @@ import dev.kualu.llm.LlmException;
 import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.ToolCall;
 import dev.kualu.llm.ToolSpec;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.metrics.TurnTimings;
@@ -426,7 +427,7 @@ class MemoryCompressorTest {
         assertThrows(IllegalArgumentException.class, () -> new MemoryCompressor(llm, -1, 2, null, 4000));
         assertThrows(IllegalArgumentException.class, () -> new MemoryCompressor(llm, 10, 2, null, 0));
         assertThrows(IllegalArgumentException.class, () -> new MemoryCompressor(llm, 10, 2, null, -1));
-        assertThrows(NullPointerException.class, () -> new MemoryCompressor((LlmClient) null, 10, 2, null, 4000));
+        assertThrows(NullPointerException.class, () -> new MemoryCompressor((ChatModelClient) null, 10, 2, null, 4000));
     }
 
     @Test

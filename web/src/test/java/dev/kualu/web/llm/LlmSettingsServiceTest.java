@@ -175,7 +175,7 @@ class LlmSettingsServiceTest {
         LlmProvider b = service.create("deepseek", "https://b.example.com/v1", "k2", List.of("d1"), "d1");
         service.promote(b.id());
 
-        LlmClient client = service.defaultClient();
+        ChatModelClient client = service.defaultClient();
         assertNotNull(client);
         assertEquals("d1", client.config().model());
         assertEquals("https://b.example.com/v1", client.config().baseUrl());
@@ -187,7 +187,7 @@ class LlmSettingsServiceTest {
         LlmProvider a = service.create("openai", "https://a.example.com/v1", "k1", List.of("m1"), "m1");
         service.create("deepseek", "https://b.example.com/v1", "k2", List.of("d1"), "d1");
 
-        LlmClient client = service.clientForModel(a.id(), "m1");
+        ChatModelClient client = service.clientForModel(a.id(), "m1");
         assertNotNull(client);
         assertEquals("m1", client.config().model());
         assertEquals("https://a.example.com/v1", client.config().baseUrl());
@@ -202,7 +202,7 @@ class LlmSettingsServiceTest {
         service.create("openai", "https://a.example.com/v1", "k1", List.of("m1", "shared"), "m1");
         service.create("deepseek", "https://b.example.com/v1", "k2", List.of("d1", "shared"), "d1");
 
-        LlmClient client = service.clientForModel(null, "shared");
+        ChatModelClient client = service.clientForModel(null, "shared");
         assertNotNull(client);
         assertEquals("https://a.example.com/v1", client.config().baseUrl(), "the primary wins a name clash");
     }
@@ -277,6 +277,8 @@ class LlmSettingsServiceTest {
         LlmSettingsService legacy = service();
         legacy.create("openai", "https://a.example.com/v1", "k1", List.of("m1"), "m1");
         assertInstanceOf(LlmClient.class, legacy.clientFor("ada", null, null));
+        assertInstanceOf(LlmClient.class, legacy.defaultClient());
+        assertInstanceOf(LlmClient.class, legacy.clientForModel(null, "m1"));
 
         LlmSettingsService agentscope = service("AgentScope"); // case-insensitive
         try {
@@ -285,8 +287,11 @@ class LlmSettingsServiceTest {
             assertEquals("m1", client.config().model());
             assertEquals("https://a.example.com/v1", client.config().baseUrl());
             assertEquals(java.time.Duration.ofSeconds(90), client.config().idleTimeout());
-            // Summariser / moderation stay on the in-house client regardless of the runtime.
-            assertInstanceOf(LlmClient.class, agentscope.defaultClient());
+            // The summariser and moderation follow the runtime too (spec P3.2).
+            assertInstanceOf(dev.kualu.agentscope.AgentScopeChatClient.class, agentscope.defaultClient());
+            ChatModelClient summary = agentscope.clientForModel(null, "m1");
+            assertInstanceOf(dev.kualu.agentscope.AgentScopeChatClient.class, summary);
+            assertEquals("m1", summary.config().model());
         } finally {
             agentscope.close();
         }

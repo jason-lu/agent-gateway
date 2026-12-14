@@ -63,14 +63,13 @@ public class Main {
             System.err.println(e.getMessage());
             return;
         }
-        // The summariser and moderation stay on the in-house client (spec P3); only chat
-        // turns follow AGENT_RUNTIME.
+        // Chat turns, the summariser and moderation all follow AGENT_RUNTIME (spec P3.2).
         ChatModelClientFactory chatClients = new ChatModelClientFactory(runtime, new dev.kualu.http.HttpClient(),
                 ImageSource.passThrough(), client.config().idleTimeout());
         ChatModelClient chat = chatClients.create(client.config());
         log.info("chat runtime: {}", runtime.id());
-        MemoryCompressor compressor = memoryCompressor(client);
-        var moderator = noModeration ? null : contentModerator(client);
+        MemoryCompressor compressor = memoryCompressor(chat);
+        var moderator = noModeration ? null : contentModerator(chat);
         if (noModeration) {
             log.warn("content moderation disabled by --no-moderation: nothing filters input or output");
         }
@@ -114,7 +113,7 @@ public class Main {
      * console (the web gateway defaults on); the lexicon is the shared skeleton
      * at {@code classpath:moderation/lexicon.json} unless a path is configured.
      */
-    static dev.kualu.llm.moderation.ContentModerator contentModerator(LlmClient client) {
+    static dev.kualu.llm.moderation.ContentModerator contentModerator(ChatModelClient client) {
         if (!Boolean.parseBoolean(envOr("AGENT_MODERATION_ENABLED", "false"))) {
             return null;
         }
@@ -203,7 +202,7 @@ public class Main {
     }
 
     /** Builds the compressor from {@code AGENT_MEMORY_*}; returns null when disabled. */
-    static MemoryCompressor memoryCompressor(LlmClient client) {
+    static MemoryCompressor memoryCompressor(ChatModelClient client) {
         if (!Boolean.parseBoolean(envOr("AGENT_MEMORY_ENABLED", "true"))) {
             log.info("memory-compress configured: enabled=false");
             return null;

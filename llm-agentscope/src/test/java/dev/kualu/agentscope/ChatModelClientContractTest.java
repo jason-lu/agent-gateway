@@ -598,6 +598,60 @@ abstract class ChatModelClientContractTest {
         assertTrue(await(upstreamGone, 5), "upstream kept streaming: the call was not cancelled");
     }
 
+    /**
+     * The LLM moderator abandons a slow classification with {@code Future.cancel(true)} on
+     * a single-thread executor: an interrupted {@code complete} must give the thread back
+     * at once (or every later classification queues behind it) and drop the upstream.
+     */
+    @Test
+    void complete_interrupted_returnsPromptlyAndAbortsTheUpstream() throws Exception {
+        CountDownLatch requestArrived = new CountDownLatch(1);
+        CountDownLatch upstreamGone = new CountDownLatch(1);
+        server.removeContext("/");
+        server.createContext("/", exchange -> {
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, 0);
+            requestArrived.countDown();
+            OutputStream os = exchange.getResponseBody();
+            try {
+                // Leading whitespace keeps the body valid JSON while holding the reply back
+                // for ~10 s; only a client-side abort ends it early.
+                for (int i = 0; i < 400; i++) {
+                    os.write(' ');
+                    os.flush();
+                    Thread.sleep(25);
+                }
+            } catch (IOException e) {
+                upstreamGone.countDown();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+
+        ChatModelClient client = client();
+        java.util.concurrent.atomic.AtomicReference<Throwable> outcome = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread caller = new Thread(() -> {
+            try {
+                client.complete(hi(), List.of());
+                outcome.set(new AssertionError("complete returned normally after an interrupt"));
+            } catch (Throwable t) {
+                outcome.set(t);
+            }
+        }, "contract-interrupt");
+        caller.start();
+        assertTrue(await(requestArrived, 5), "the request never reached the upstream");
+
+        caller.interrupt();
+        caller.join(2000);
+
+        assertFalse(caller.isAlive(), "complete kept blocking after the interrupt");
+        assertFalse(outcome.get() instanceof AssertionError, String.valueOf(outcome.get()));
+        assertTrue(await(upstreamGone, 5), "the upstream request was not aborted");
+    }
+
     // ==== streamed usage ======================================================================
 
     @Test

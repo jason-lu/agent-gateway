@@ -1,6 +1,7 @@
 package dev.kualu.web.moderation;
 
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.AssistantTurn;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.moderation.Category;
 import dev.kualu.llm.moderation.ModerationBlockedException;
@@ -56,7 +57,7 @@ class ModerationServiceTest {
                 llmSettings);
     }
 
-    private static LlmSettingsService settingsWith(LlmClient client) {
+    private static LlmSettingsService settingsWith(ChatModelClient client) {
         LlmSettingsService llmSettings = mock(LlmSettingsService.class);
         when(llmSettings.clientForModel(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
                 .thenReturn(client);
@@ -85,11 +86,11 @@ class ModerationServiceTest {
     void flagModeClassifiesL2OffTheRequestPath() throws Exception {
         CountDownLatch inFlight = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        LlmClient llm = mock(LlmClient.class);
-        when(llm.chat(anyList())).thenAnswer(inv -> {
+        ChatModelClient llm = mock(ChatModelClient.class);
+        when(llm.complete(anyList(), anyList())).thenAnswer(inv -> {
             inFlight.countDown();
             release.await(5, TimeUnit.SECONDS);
-            return VIOLATION_JSON;
+            return new AssistantTurn(VIOLATION_JSON, List.of());
         });
         InMemoryModerationEventStore store = new InMemoryModerationEventStore();
         ModerationService service = service("flag",
@@ -112,8 +113,8 @@ class ModerationServiceTest {
 
     @Test
     void blockModeClassifiesL2Inline() throws Exception {
-        LlmClient llm = mock(LlmClient.class);
-        when(llm.chat(anyList())).thenReturn(VIOLATION_JSON);
+        ChatModelClient llm = mock(ChatModelClient.class);
+        when(llm.complete(anyList(), anyList())).thenReturn(new AssistantTurn(VIOLATION_JSON, List.of()));
         InMemoryModerationEventStore store = new InMemoryModerationEventStore();
         ModerationService service = service("block",
                 new ModerationProperties.Llm(true, "p", "m", 2000), settingsWith(llm), store);
@@ -129,14 +130,14 @@ class ModerationServiceTest {
 
     @Test
     void lexiconHitShortCircuitsTheClassifier() throws Exception {
-        LlmClient llm = mock(LlmClient.class);
+        ChatModelClient llm = mock(ChatModelClient.class);
         InMemoryModerationEventStore store = new InMemoryModerationEventStore();
         ModerationService service = service("flag",
                 new ModerationProperties.Llm(true, "p", "m", 800), settingsWith(llm), store);
 
         service.gateInput(new ConversationMemory(), "ada", "s1", "这里有脏话示例");
 
-        verify(llm, never()).chat(anyList());
+        verify(llm, never()).complete(anyList(), anyList());
         assertEquals(1, store.list(ModerationEventStore.ModerationQuery.pending(10, 0)).size(),
                 "L1 findings are audited inline");
     }
