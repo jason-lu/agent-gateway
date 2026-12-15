@@ -121,6 +121,21 @@ agent:
       # Independent of llm.runtime so each can be trialled and rolled back on its own.
       runtime: ${AGENT_MCP_RUNTIME:legacy}
       servers: []
+  # Sub-agents the chat can delegate to (spec agentscope-migration S2.11). Tools are
+  # an allowlist intersected with the user's own tools; an agent with none left is
+  # not offered (coder needs exec). An empty list turns multi-agent off.
+  sub-agents:
+    - id: coder
+      description: "Writes, runs and debugs code in the user's workspace; returns a summary of what it did and the result"
+      system-prompt-resource: agents/coder.md
+      provider: ""
+      model: ""
+      tools: [exec]
+      max-rounds: 20
+  multi-agent:
+    max-depth: ${AGENT_MULTI_AGENT_MAX_DEPTH:2}
+    max-concurrent: ${AGENT_MULTI_AGENT_MAX_CONCURRENT:3}
+    turn-budget-seconds: ${AGENT_MULTI_AGENT_TURN_BUDGET:300}
   asr:
     enabled: ${AGENT_ASR_ENABLED:true}
     provider: ${AGENT_ASR_PROVIDER:mimo}
