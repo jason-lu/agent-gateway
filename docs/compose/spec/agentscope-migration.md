@@ -1,7 +1,7 @@
 ---
 feature: agentscope-migration
 status: draft
-updated: 2026-12-14
+updated: 2026-12-15
 source: feat/agentscope-migration
 ---
 
@@ -353,6 +353,11 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
   - **Rollback, runtime only:** on the server, set `AGENT_RUNTIME=legacy` in `/opt/personal-assistant/.env` and `sudo systemctl restart agent-web`.
   - **Rollback, full code:** restore `agent-web-1.0-SNAPSHOT.jar.pre-agentscope` and `.env.pre-agentscope` (backups of the Dec 11 release, taken before the deploy), then restart.
   - **Exit criteria:** about a week with no AgentScope-attributable errors and normal latency and usage. Then merge PR #6 and flip the default to `agentscope` (P5.1 starts the deletion countdown).
+  - **Baseline at day 1** (12-13 23:50 → 12-14 23:48, PID 50055): 0 ERROR, nothing AgentScope-attributable. Non-startup WARNs: 3 × `Failure in @ExceptionHandler … handleNotFound(NoResourceFoundException)` → `HttpMediaTypeNotAcceptableException`. These are 404s for unknown paths from clients that don't accept JSON (likely scanners); a pre-existing `ApiExceptionHandler` issue, unrelated to the migration.
+  - **Widened 2026-12-14 23:49 CST (P3.2, PR #10):** deployed `master` @ `f6445f8` via `deploy.ps1 backend` (PID 64565). `AGENT_RUNTIME=agentscope` now also covers the memory summariser and the LLM moderator. Health UP; startup logged `LLM chat runtime: agentscope`, memory-compress and moderation (flag mode) configured, office MCP opened on the SDK stack; only the usual startup WARNs.
+    - **Watch (in addition):** `memory-compress[...]` lines (`context ... -> ...`, `tool digest applied`, any `FAILED`), and `moderation classifier timed out` / `call failed` WARNs. Moderation is in flag mode, so a failing classifier degrades quietly and shows only in these lines.
+    - **Rollback, this release:** restore `agent-web-1.0-SNAPSHOT.jar.pre-p32` and `.env.pre-p32` (the 12-13 23:50 release, still on both trials), then restart. The runtime-only rollback above also returns the summariser and moderator to `LlmClient`.
+    - **Exit criteria:** the P5.1 flip also waits for about a week of summariser/moderator traffic on AgentScope (around 2026-12-21).
 - [x] P2.1 MCP gap analysis against the S2.10 table (recorded in S2.10: SDK `McpSyncClient` directly, protocol layer only; gaps are the OAuth 401 path, repeated-cursor paging and the 404 retry)
 - [x] P2.2 SDK MCP stack behind `AGENT_MCP_RUNTIME` (option (b), S2.10): `SdkMcpProbeTest` (8 probes), `SdkMcpSessionTest` (13 behaviour cases incl. manager end-to-end), in-house MCP tests unchanged and green
 - [ ] P2.3 MCP trial: `AGENT_MCP_RUNTIME=agentscope` in production. After a clean trial, delete `McpSession` / `StdioTransport` / `StreamableHttpTransport` / `JsonRpc` with P5
@@ -362,8 +367,9 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
   - **Rollback, MCP only:** set `AGENT_MCP_RUNTIME=legacy` in `/opt/personal-assistant/.env` and `sudo systemctl restart agent-web`. Chat stays on its own switch.
   - **Rollback, full code:** restore `agent-web-1.0-SNAPSHOT.jar.pre-mcp` and `.env.pre-mcp` (the release before #7, still on the chat trial), then restart.
   - **Exit criteria:** about a week with no MCP errors attributable to the SDK and tool calls working as before. Then flip the default with P5.1.
+  - **Day 1 (to 12-14 23:48):** no errors. One SDK-only WARN at 12-13 23:56: `LifecycleInitializer: Handling exception … Invalid SSE response. Status code: 405`. After initialising, the SDK opens the optional GET server-push stream; an HTTP MCP server that doesn't offer it answers 405, which the spec allows, and the session carries on. Benign. If it repeats on every connect, consider lowering that logger. Restarted on the P3.2 release (12-14 23:49); office reconnected on the SDK stack with protocol `2025-11-25`.
 - [x] P3.1 Memory compaction evaluation (2026-12-14, S2.9): **keep `MemoryCompressor`.** AgentScope's compaction lives in `agentscope-harness`, and it is destructive, uses a fixed user-role summary, and has no summary cap or input bound
-- [ ] P3.2 Summariser and LLM moderator on `ChatModelClient` (switch with `AGENT_RUNTIME`), so P5 can drop more of `LlmClient`
+- [x] P3.2 (2026-12-14, PR #10): `MemoryCompressor` and `LlmModerator` take `ChatModelClient`; web (`LlmSettingsService.defaultClient` / `clientForModel`) and CLI build them through the runtime factory, so they follow `AGENT_RUNTIME`. A new contract case (`complete_interrupted_returnsPromptlyAndAbortsTheUpstream`, both clients) pins what the moderator's `Future.cancel(true)` on its single executor thread relies on. In production since 12-14 23:49 (see Trial)
 - [ ] P4.1 Sub-agent config + registry + permission intersection; `coder` definition + `agents/coder.md` prompt
 - [ ] P4.2 Delegation through AgentScope sub-agent primitives with limits, cancellation and result truncation
 - [ ] P4.3 Usage attribution (V17 `agent_id`) + `agent` SSE event + `tool.agentId`; transcript logging (INFO/DEBUG, not persisted)
@@ -394,3 +400,4 @@ All decided 2026-12-13:
 - 2026-12-13: P2.2 done with option (b). The probes turned up three gaps the source reading missed: a 401 carries no status at all (so it is detected on the wire by a recording `HttpClient`, not by message parsing), the stdio client offers only protocol `2024-11-05`, and the SDK drops top-level schema keywords. All shimmed except a non-JSON stdout line killing a stdio connection. New independent switch `AGENT_MCP_RUNTIME` (default legacy).
 - 2026-12-13: PR #7 merged; MCP trial started in production (P2.3) alongside the chat trial. The office server came up on the SDK stack with 20 tools and protocol 2025-11-25.
 - 2026-12-14: P3.1: keep `MemoryCompressor`. Core has no compaction; the harness's `ConversationCompactor` fails non-destructive folding, the summary marker and the bounded summary/input criteria. Memory joins OAuth, reconnect and naming as permanently in-house. Added P3.2 (summariser and moderator onto `ChatModelClient`).
+- 2026-12-14: P3.2 merged (PR #10) and deployed to production at 23:49, widening the chat trial to the summariser and moderator. Day-1 baseline of both trials: no errors; the only non-startup WARNs were scanner 404s (unrelated) and one benign MCP SDK 405 on the optional server-push stream.
