@@ -313,6 +313,26 @@ public class AppConfig {
     }
 
     /**
+     * Configured sub-agents (spec agentscope-migration S2.11). Validated at startup;
+     * per-turn tool intersection happens in {@link dev.kualu.llm.agents.SubAgentRegistry#offeredFor}.
+     * Not wired into chat turns until delegation lands (P4.2).
+     */
+    @Bean
+    public dev.kualu.llm.agents.SubAgentRegistry subAgentRegistry(SubAgentProperties properties) {
+        dev.kualu.llm.agents.SubAgentRegistry registry = properties.registry();
+        dev.kualu.llm.agents.MultiAgentLimits limits = properties.limits();
+        log.info("sub-agents configured: {} (max-depth={}, max-concurrent={}, turn-budget={}s)",
+                registry.definitions().stream().map(dev.kualu.llm.agents.SubAgentDefinition::id).toList(),
+                limits.maxDepth(), limits.maxConcurrent(), limits.turnBudget().toSeconds());
+        return registry;
+    }
+
+    @Bean
+    public dev.kualu.llm.agents.MultiAgentLimits multiAgentLimits(SubAgentProperties properties) {
+        return properties.limits();
+    }
+
+    /**
      * The exec tool lets the model run system commands; it exists only when enabled.
      * {@code ChatService} picks up every {@code AgentTool} bean.
      */
