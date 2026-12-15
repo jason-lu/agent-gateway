@@ -116,6 +116,11 @@ public final class AgentScopeChatClient implements ChatModelClient {
         return config;
     }
 
+    /** The underlying AgentScope model, for agents built on it (sub-agent delegation). */
+    Model model() {
+        return model;
+    }
+
     /**
      * A transport with our stall semantics: {@code idleTimeout} bounds both the wait for the
      * first chunk and the gap between chunks ({@code <= 0} disables), and choice-level usage
@@ -139,7 +144,7 @@ public final class AgentScopeChatClient implements ChatModelClient {
      * 5-minute cap per call) would change today's behaviour and cut long answers off.
      * Stalls are still bounded by the transport's idle timeout.
      */
-    private static final ExecutionConfig NO_RETRY_NO_CAP = ExecutionConfig.builder()
+    static final ExecutionConfig NO_RETRY_NO_CAP = ExecutionConfig.builder()
             .maxAttempts(1)
             .timeout(NO_IDLE_LIMIT)
             .build();
@@ -313,7 +318,7 @@ public final class AgentScopeChatClient implements ChatModelClient {
         }
     }
 
-    private static TokenUsage toUsage(ChatUsage usage) {
+    static TokenUsage toUsage(ChatUsage usage) {
         return new TokenUsage(
                 usage.getInputTokens(),
                 usage.getOutputTokens(),

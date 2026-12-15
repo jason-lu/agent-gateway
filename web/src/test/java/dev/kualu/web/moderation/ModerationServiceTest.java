@@ -65,6 +65,26 @@ class ModerationServiceTest {
     }
 
     @Test
+    void gateDelegatedChecksAndAuditsSubAgentResults() throws IOException {
+        InMemoryModerationEventStore store = new InMemoryModerationEventStore();
+        ModerationService block = service("block", new ModerationProperties.Llm(false, null, null, 0),
+                mock(LlmSettingsService.class), store);
+
+        assertEquals("clean result", block.gateDelegated("ada", "s1", "clean result"));
+
+        String gated = block.gateDelegated("ada", "s1", "结果里有脏话示例");
+        assertTrue(!gated.contains("脏话示例"), gated);
+        assertEquals(1, store.list(ModerationEventStore.ModerationQuery.pending(10, 0)).size());
+
+        // Flag mode audits but hands the text back unchanged.
+        InMemoryModerationEventStore flagStore = new InMemoryModerationEventStore();
+        ModerationService flag = service("flag", new ModerationProperties.Llm(false, null, null, 0),
+                mock(LlmSettingsService.class), flagStore);
+        assertEquals("结果里有脏话示例", flag.gateDelegated("ada", "s1", "结果里有脏话示例"));
+        assertEquals(1, flagStore.list(ModerationEventStore.ModerationQuery.pending(10, 0)).size());
+    }
+
+    @Test
     void flagModeSkipsTheSegmentGate() throws IOException {
         // Gray-release audits nothing per segment: the gate would only chop the stream.
         assertNull(service("flag").segmentGate(text -> {
