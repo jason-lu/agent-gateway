@@ -48,6 +48,20 @@ class TurnTimingsTest {
     }
 
     @Test
+    void subAgentUsageCountsTowardTheTotalButNotTheContextSize() {
+        TurnTimings timings = TurnTimings.begin();
+        TurnTimings.recordTokenUsage(new TokenUsage(100, 4, 104, 0, 3));
+        timings.addAgentTokenUsage("coder", new TokenUsage(50, 5, 55, 1, 0));
+        timings.addAgentTokenUsage("coder", new TokenUsage(60, 6, 66, 0, 2));
+        timings.addAgentTokenUsage(null, new TokenUsage(9, 9, 18, 0, 0));
+
+        assertEquals(210, timings.tokenUsage().promptTokens());
+        assertEquals(225, timings.tokenUsage().totalTokens());
+        assertEquals(100, timings.lastPromptTokens(), "orchestrator context size");
+        assertEquals(java.util.Map.of("coder", new TokenUsage(110, 11, 121, 1, 2)), timings.agentTokenUsage());
+    }
+
+    @Test
     void missingTokenSegmentPrintsDash() {
         TurnTimings timings = TurnTimings.begin();
         assertNull(timings.tokenUsage());

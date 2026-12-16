@@ -45,8 +45,11 @@ public final class TurnTimings {
     private long tokenReasoning;
     private long tokenCached;
 
-    /** {@code promptTokens} of the last reported round — the context size at end of turn. */
+    /** {@code promptTokens} of the orchestrator's last reported round — the context size at end of turn. */
     private long lastPromptTokens;
+
+    /** Sub-agent shares of the token sums above, by agent id (insertion order). */
+    private final java.util.Map<String, TokenUsage> agentTokens = new java.util.LinkedHashMap<>();
 
     private boolean persistRecorded;
     private long persistEncodeMs;
@@ -132,21 +135,40 @@ public final class TurnTimings {
         }
     }
 
-    /**
-     * Instance form of {@link #recordTokenUsage}, for work that runs off the turn's
-     * thread (sub-agents on Reactor threads) and so can't see the thread-local.
-     * Callers must not run concurrently with the turn's own recording.
-     */
-    public void addTokenUsage(TokenUsage usage) {
+    private synchronized void addTokenUsage(TokenUsage usage) {
         if (usage != null) {
-            tokensRecorded = true;
-            tokenPrompt += usage.promptTokens();
-            tokenCompletion += usage.completionTokens();
-            tokenTotal += usage.totalTokens();
-            tokenReasoning += usage.reasoningTokens();
-            tokenCached += usage.cachedTokens();
+            addToTotals(usage);
             lastPromptTokens = usage.promptTokens();
         }
+    }
+
+    /**
+     * One sub-agent model round (spec agentscope-migration S2.11). Counts toward the
+     * turn total and is also kept per {@code agentId}, but leaves
+     * {@link #lastPromptTokens()} alone: that is the orchestrator's context size.
+     * Instance method because sub-agent rounds run on Reactor threads, which can't
+     * see the turn's thread-local.
+     */
+    public synchronized void addAgentTokenUsage(String agentId, TokenUsage usage) {
+        if (usage == null || agentId == null) {
+            return;
+        }
+        addToTotals(usage);
+        agentTokens.merge(agentId, usage, TokenUsage::plus);
+    }
+
+    private void addToTotals(TokenUsage usage) {
+        tokensRecorded = true;
+        tokenPrompt += usage.promptTokens();
+        tokenCompletion += usage.completionTokens();
+        tokenTotal += usage.totalTokens();
+        tokenReasoning += usage.reasoningTokens();
+        tokenCached += usage.cachedTokens();
+    }
+
+    /** Sub-agent usage this turn by {@code agentId}, already included in {@link #tokenUsage()}. */
+    public synchronized java.util.Map<String, TokenUsage> agentTokenUsage() {
+        return java.util.Map.copyOf(agentTokens);
     }
 
     /** First streamed delta of the turn; later deltas are ignored. */
@@ -261,7 +283,7 @@ public final class TurnTimings {
     }
 
     /** The turn's token total summed across model rounds, or {@code null} when none was reported. */
-    public TokenUsage tokenUsage() {
+    public synchronized TokenUsage tokenUsage() {
         return tokensRecorded
                 ? new TokenUsage((int) tokenPrompt, (int) tokenCompletion, (int) tokenTotal,
                         (int) tokenReasoning, (int) tokenCached)

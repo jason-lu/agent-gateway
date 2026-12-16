@@ -14,8 +14,9 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Adds each model round's usage to the orchestrator turn's {@link TurnTimings}, so
- * {@code done.tokenUsage} and the usage stores include sub-agent tokens (spec S2.11).
+ * Adds each model round's usage to the orchestrator turn's {@link TurnTimings} under
+ * the sub-agent's id, so {@code done.tokenUsage} includes sub-agent tokens and the
+ * usage store can attribute them (spec S2.11).
  * Sub-agent rounds run on Reactor threads, which can't see the turn's thread-local,
  * so the collector is captured up front. The last usage seen in a round wins, as in
  * {@link AgentScopeChatClient}.
@@ -25,9 +26,12 @@ final class UsageRecordingModel implements Model {
     private final Model delegate;
     private final TurnTimings collector;
 
-    UsageRecordingModel(Model delegate, TurnTimings collector) {
+    private final String agentId;
+
+    UsageRecordingModel(Model delegate, TurnTimings collector, String agentId) {
         this.delegate = Objects.requireNonNull(delegate, "delegate");
         this.collector = collector;
+        this.agentId = Objects.requireNonNull(agentId, "agentId");
     }
 
     @Override
@@ -45,9 +49,7 @@ final class UsageRecordingModel implements Model {
                 .doFinally(signal -> {
                     TokenUsage usage = last.getAndSet(null);
                     if (usage != null) {
-                        synchronized (collector) {
-                            collector.addTokenUsage(usage);
-                        }
+                        collector.addAgentTokenUsage(agentId, usage);
                     }
                 });
     }

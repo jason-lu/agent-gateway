@@ -17,9 +17,9 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The V15 → V16 carry-over: each test stands on a schema it builds itself
- * (migrate to V15, write per-message usage, migrate to V16), so a fresh schema
- * per test is the fixture — which is why this is separate from the store tests.
+ * The V15 → V16 and V16 → V17 carry-overs: each test stands on a schema it builds
+ * itself (migrate to the old version, write rows, migrate to latest), so a fresh
+ * schema per test is the fixture — which is why this is separate from the store tests.
  */
 class PostgresTokenUsageMigrationTest {
 
@@ -68,6 +68,23 @@ class PostgresTokenUsageMigrationTest {
         assertEquals(180, buckets.get(0).totalTokens());
         assertEquals(2, buckets.get(0).reasoningTokens());
         assertEquals(5, buckets.get(0).cachedTokens());
+    }
+
+    @Test
+    void v17KeepsExistingEventsAsOrchestratorRows() {
+        jdbc.execute("drop schema if exists agent cascade");
+        migrateTo("16");
+        jdbc.update("insert into agent.token_usage_events (created_at, owner, session_id, prompt_tokens,"
+                + " completion_tokens, total_tokens, reasoning_tokens, cached_tokens) values"
+                + " ('2026-01-31T16:30:00Z', 'ada', null, 100, 20, 120, 0, 5)");
+        migrateTo(null);
+
+        assertEquals(List.of("ada|-|120"), jdbc.queryForList(
+                "select owner || '|' || coalesce(agent_id, '-') || '|' || total_tokens"
+                        + " from agent.token_usage_events", String.class));
+        store.record("ada", null, "coder", new TokenUsage(1, 1, 2, 0, 0), Instant.parse("2026-02-01T00:00:00Z"));
+        assertEquals(1, jdbc.queryForObject(
+                "select count(*) from agent.token_usage_events where agent_id = 'coder'", Integer.class));
     }
 
     /** @param target version to stop at, or {@code null} for the latest */

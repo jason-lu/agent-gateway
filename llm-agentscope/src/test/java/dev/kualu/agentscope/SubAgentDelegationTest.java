@@ -5,8 +5,11 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import dev.kualu.llm.AgentEvent;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.ChatMessage;
+import dev.kualu.llm.TokenUsage;
+import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.agents.MultiAgentLimits;
 import dev.kualu.llm.agents.SubAgentDefinition;
 import dev.kualu.llm.agents.SubAgentRegistry;
@@ -26,6 +29,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -210,8 +214,11 @@ class SubAgentDelegationTest {
         FakeTool other = new FakeTool("web_search");
         AgentScopeChatClient client = client();
         List<AgentTool> base = List.of(exec, other);
-        List<AgentTool> delegates = delegation(MultiAgentLimits.DEFAULTS)
-                .toolsFor(base, def -> client, t -> t);
+        List<AgentEvent> agentEvents = new CopyOnWriteArrayList<>();
+        List<ToolEvent> toolEvents = new CopyOnWriteArrayList<>();
+        List<AgentTool> delegates = delegation(MultiAgentLimits.DEFAULTS).toolsFor(base,
+                new SubAgentDelegation.TurnContext("ada", "s1", def -> client, t -> t,
+                        agentEvents::add, toolEvents::add));
         AgentTool delegate = only(delegates);
         assertEquals("delegate_coder", delegate.name());
 
@@ -248,9 +255,74 @@ class SubAgentDelegationTest {
                 .filter(m -> "tool".equals(m.role())).findFirst().orElseThrow();
         assertEquals("## Result\nPrinted hello.", toolResult.content());
 
-        // Turn usage includes the coder's rounds.
+        // Turn usage includes the coder's rounds, and the coder's share is attributed.
         assertEquals(100 + 50 + 60 + 120, TurnTimings.current().tokenUsage().promptTokens());
         assertEquals(10 + 5 + 6 + 12, TurnTimings.current().tokenUsage().completionTokens());
+        assertEquals(Map.of("coder", new TokenUsage(110, 11, 121, 0, 0)), TurnTimings.current().agentTokenUsage());
+        assertEquals(120, TurnTimings.current().lastPromptTokens(), "orchestrator context size");
+
+        // Agent events: start then end, same run, with task and result preview.
+        assertEquals(2, agentEvents.size(), agentEvents.toString());
+        AgentEvent start = agentEvents.get(0);
+        AgentEvent end = agentEvents.get(1);
+        assertEquals(AgentEvent.Phase.START, start.phase());
+        assertEquals("coder", start.agentId());
+        assertEquals("print hello", start.task());
+        assertEquals(AgentEvent.Phase.END, end.phase());
+        assertEquals(start.runId(), end.runId());
+        assertEquals("## Result\nPrinted hello.", end.resultPreview());
+        assertEquals(null, end.error());
+
+        // The coder's exec call as tool events, attributed to the run.
+        assertEquals(2, toolEvents.size(), toolEvents.toString());
+        assertEquals(List.of(ToolEvent.Phase.START, ToolEvent.Phase.END),
+                toolEvents.stream().map(ToolEvent::phase).toList());
+        for (ToolEvent event : toolEvents) {
+            assertEquals("exec", event.name());
+            assertEquals("call_c1", event.callId());
+            assertEquals("coder", event.agentId());
+            assertEquals(start.runId(), event.runId());
+        }
+        assertEquals("hello from exec", toolEvents.get(1).result());
+    }
+
+    @Test
+    void failedDelegationEndsWithAnErrorEvent() {
+        AgentScopeChatClient client = client();
+        List<AgentEvent> agentEvents = new CopyOnWriteArrayList<>();
+        AgentTool delegate = only(delegation(MultiAgentLimits.DEFAULTS).toolsFor(List.of(new FakeTool("exec")),
+                new SubAgentDelegation.TurnContext("ada", "s1", def -> client, t -> t, agentEvents::add, null)));
+
+        String result = delegate.execute(task("do it")); // no scripted stream: upstream 500
+
+        assertTrue(result.startsWith("error:"), result);
+        assertEquals(2, agentEvents.size());
+        assertEquals(result, agentEvents.get(1).error());
+        assertEquals(null, agentEvents.get(1).resultPreview());
+    }
+
+    @Test
+    void undeliverableEventCancelsTheSubAgent() throws Exception {
+        AgentScopeChatClient client = client();
+        // The client went away: the first sub-agent tool event can't be sent.
+        java.util.function.Consumer<ToolEvent> deadClient = event -> {
+            throw new IllegalStateException("SSE send failed");
+        };
+        AgentTool delegate = only(delegation(MultiAgentLimits.DEFAULTS).toolsFor(List.of(new FakeTool("exec")),
+                new SubAgentDelegation.TurnContext("ada", "s1", def -> client, t -> t, null, deadClient)));
+        streams.add(sse(toolCall("call_c1", "exec", "{\"command\":\"echo hi\"}")));
+        streams.add(HANG);
+
+        long start = System.nanoTime();
+        String result = delegate.execute(task("long job"));
+
+        assertEquals("error: sub-agent 'coder' was cancelled (client disconnected)", result);
+        assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(10)) < 0);
+        // The next model round may or may not have started before the cancel landed;
+        // if it did, it must be aborted rather than left running.
+        if (bodies.size() > 1) {
+            assertTrue(requestAborted.await(5, TimeUnit.SECONDS), "upstream request aborted");
+        }
     }
 
     @Test

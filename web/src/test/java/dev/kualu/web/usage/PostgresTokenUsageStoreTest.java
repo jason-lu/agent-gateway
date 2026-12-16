@@ -49,6 +49,20 @@ class PostgresTokenUsageStoreTest {
     }
 
     @Test
+    void storesTheAgentIdAndAggregatesAcrossAgents() {
+        store.record("ada", "00000000-0000-0000-0000-000000000001", new TokenUsage(100, 20, 120, 0, 5), EARLY);
+        store.record("ada", "00000000-0000-0000-0000-000000000001", "coder",
+                new TokenUsage(30, 3, 33, 1, 2), EARLY);
+
+        List<String> agents = jdbc.queryForList(
+                "select coalesce(agent_id, '-') from agent.token_usage_events order by id", String.class);
+        assertEquals(List.of("-", "coder"), agents);
+        List<UserSummary> summaries = store.userSummaries(Instant.parse("2026-01-01T00:00:00Z"),
+                Instant.parse("2026-03-01T00:00:00Z"));
+        assertEquals(153, summaries.get(0).totalTokens());
+    }
+
+    @Test
     void bucketsByShanghaiDayWithOwnerFilter() {
         store.record("ada", "00000000-0000-0000-0000-000000000001",
                 new TokenUsage(100, 20, 120, 0, 5), EARLY);
