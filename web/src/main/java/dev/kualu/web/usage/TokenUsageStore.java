@@ -29,7 +29,16 @@ public interface TokenUsageStore {
     }
 
     /** Records one consumption event (a chat turn or a memory-compression run); empty usages are ignored. */
-    void record(String owner, String sessionId, TokenUsage usage, Instant at);
+    default void record(String owner, String sessionId, TokenUsage usage, Instant at) {
+        record(owner, sessionId, null, usage, at);
+    }
+
+    /**
+     * Records one consumption event attributed to {@code agentId} (a sub-agent id, see
+     * {@code V17__token_usage_agent_id.sql}); {@code null} means the orchestrator or a
+     * memory-compression run. Empty usages are ignored.
+     */
+    void record(String owner, String sessionId, String agentId, TokenUsage usage, Instant at);
 
     /**
      * Sums usage per bucket inside {@code [from, to)}, ascending by bucket.

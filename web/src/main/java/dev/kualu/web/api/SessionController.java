@@ -11,6 +11,7 @@ import dev.kualu.web.api.ApiDtos.SseDelta;
 import dev.kualu.web.api.ApiDtos.SseDone;
 import dev.kualu.web.api.ApiDtos.SseError;
 import dev.kualu.web.api.ApiDtos.SseModeration;
+import dev.kualu.web.api.ApiDtos.SseAgent;
 import dev.kualu.web.api.ApiDtos.SseTool;
 import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.metrics.TurnTimings;
@@ -277,6 +278,14 @@ public class SessionController {
                     } catch (Exception ex) {
                         throw new IllegalStateException("SSE send failed", ex);
                     }
+                }, agent -> {
+                    // Sub-agent sends come from Reactor threads; a failure here makes
+                    // the delegation cancel itself (the client is gone).
+                    try {
+                        emitter.send(SseEmitter.event().name("agent").data(toSseAgent(agent)));
+                    } catch (Exception ex) {
+                        throw new IllegalStateException("SSE send failed", ex);
+                    }
                 });
                 emitter.send(SseEmitter.event().name("done").data(new SseDone(reply, timings.tokenUsage())));
                 emitter.complete();
@@ -342,7 +351,20 @@ public class SessionController {
                 event.phase() == ToolEvent.Phase.START ? "start" : "end",
                 clip(event.argumentsJson()),
                 clip(event.result()),
-                event.phase() == ToolEvent.Phase.END ? event.error() : null);
+                event.phase() == ToolEvent.Phase.END ? event.error() : null,
+                event.agentId(),
+                event.runId());
+    }
+
+    /** One sub-agent delegation start/end as an SSE payload. */
+    private static SseAgent toSseAgent(dev.kualu.llm.AgentEvent event) {
+        return new SseAgent(
+                event.runId(),
+                event.agentId(),
+                event.phase() == dev.kualu.llm.AgentEvent.Phase.START ? "start" : "end",
+                clip(event.task()),
+                clip(event.resultPreview()),
+                clip(event.error()));
     }
 
     private static String clip(String text) {

@@ -1,5 +1,6 @@
 package dev.kualu.web.api;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import dev.kualu.llm.TokenUsage;
 
 import java.util.List;
@@ -224,7 +225,22 @@ public final class ApiDtos {
      * on both, {@code result}/{@code error} only on {@code end}. Payloads are
      * truncated for display — the full text lives in the session memory.
      */
-    public record SseTool(String id, String name, String phase, String arguments, String result, Boolean error) {
+    public record SseTool(String id, String name, String phase, String arguments, String result, Boolean error,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String agentId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String runId) {
+    }
+
+    /**
+     * SSE {@code agent} event: a sub-agent delegation started or finished (spec
+     * agentscope-migration S2.11). {@code phase} is {@code start} or {@code end};
+     * {@code task} is present on both, {@code resultPreview} on a successful end and
+     * {@code error} on a failed one. The sub-agent's tool calls arrive as {@code tool}
+     * events with the same {@code agentId} and {@code runId}. Clients that don't know
+     * the event ignore it.
+     */
+    public record SseAgent(String runId, String agentId, String phase, String task,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String resultPreview,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String error) {
     }
 
     /** SSE {@code moderation} event: a finding intercepted the stream. */

@@ -30,7 +30,7 @@ import static org.mockito.Mockito.when;
 class TokenUsageRecordingTest {
 
     /** Tool-loop rounds answer with {@code turnUsage}; summarisation with {@code summaryUsage}. */
-    static final class UsageLlm extends LlmClient {
+    static class UsageLlm extends LlmClient {
         TokenUsage turnUsage = new TokenUsage(100, 20, 120, 0, 5);
         TokenUsage summaryUsage = new TokenUsage(50, 10, 60, 1, 7);
 
@@ -75,6 +75,39 @@ class TokenUsageRecordingTest {
         assertEquals(20, summaries.get(0).completionTokens());
         assertEquals(120, summaries.get(0).totalTokens());
         assertEquals(5, summaries.get(0).cachedTokens());
+    }
+
+    @Test
+    void subAgentUsageGetsItsOwnRowAndTheOrchestratorRowIsTheRest() {
+        InMemoryTokenUsageStore usage = new InMemoryTokenUsageStore();
+        UsageLlm llm = new UsageLlm() {
+            @Override
+            public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools) {
+                // What UsageRecordingModel does while a delegation runs inside the turn.
+                TurnTimings.current().addAgentTokenUsage("coder", new TokenUsage(30, 3, 33, 1, 2));
+                return super.complete(messages, tools);
+            }
+        };
+        Harness harness = harness(usage, llm, null);
+
+        TurnTimings timings = TurnTimings.begin();
+        try {
+            harness.service().chat(harness.session(), "hello", null, null, null);
+        } finally {
+            TurnTimings.clear();
+        }
+
+        assertEquals(new TokenUsage(130, 23, 153, 1, 7), timings.tokenUsage(), "turn total includes coder");
+        List<InMemoryTokenUsageStore.Event> events = usage.events();
+        assertEquals(2, events.size());
+        assertEquals(null, events.get(0).agentId());
+        assertEquals(new TokenUsage(100, 20, 120, 0, 5), events.get(0).usage());
+        assertEquals("coder", events.get(1).agentId());
+        assertEquals(new TokenUsage(30, 3, 33, 1, 2), events.get(1).usage());
+        assertEquals(harness.session().id(), events.get(1).sessionId());
+        // Aggregates still see the whole turn.
+        assertEquals(153, usage.userSummaries(Instant.now().minusSeconds(60), Instant.now().plusSeconds(60))
+                .get(0).totalTokens());
     }
 
     @Test

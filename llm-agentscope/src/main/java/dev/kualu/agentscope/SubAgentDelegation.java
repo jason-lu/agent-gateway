@@ -3,7 +3,9 @@ package dev.kualu.agentscope;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.kualu.llm.AgentEvent;
 import dev.kualu.llm.AgentTool;
+import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.agents.MultiAgentLimits;
 import dev.kualu.llm.agents.SubAgentDefinition;
 import dev.kualu.llm.agents.SubAgentRegistry;
@@ -32,13 +34,14 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
  * Delegation from the orchestrator's {@code ToolLoop} to configured sub-agents
- * (spec agentscope-migration S2.11, P4.2).
+ * (spec agentscope-migration S2.11, P4.2/P4.3).
  *
  * <p>Each offered sub-agent becomes one orchestrator tool, {@code delegate_<id>},
  * taking a self-contained {@code task}. A call runs a fresh AgentScope
@@ -50,9 +53,15 @@ import java.util.regex.Pattern;
  * <p>Limits per orchestrator turn: at most {@code maxConcurrent} delegations at once
  * and one wall-clock budget shared by all of them. Sub-agents are never offered
  * delegate tools, so nesting stops at depth 1, within {@code maxDepth}. A delegation
- * ends early when the orchestrator thread is interrupted or the budget runs out:
- * the subscription is cancelled, which interrupts the agent and aborts its upstream
- * call. Failures come back as {@code error: ...} text, like any tool (spec B5).
+ * ends early when the orchestrator thread is interrupted, the budget runs out, or an
+ * event can't be delivered (the client went away): the subscription is cancelled,
+ * which interrupts the agent and aborts its upstream call. Failures come back as
+ * {@code error: ...} text, like any tool (spec B5).
+ *
+ * <p>Observability (P4.3): {@link AgentEvent}s at start and end, the sub-agent's tool
+ * calls as {@link ToolEvent}s carrying {@code agentId}/{@code runId}, token usage
+ * attributed by {@code agentId}, and a transcript in the log only: INFO for start and
+ * end, DEBUG for the task, every tool call and the result. Nothing is persisted.
  *
  * <p>Delegation needs the AgentScope runtime: under {@code legacy} no delegate
  * tools are offered.
@@ -61,6 +70,8 @@ public final class SubAgentDelegation {
 
     /** Cap on the result text handed back to the orchestrator. */
     public static final int RESULT_LIMIT = 8000;
+    /** Cap on the task / result text carried by {@link AgentEvent}s. */
+    static final int EVENT_PREVIEW_LIMIT = 500;
     static final String TOOL_PREFIX = "delegate_";
 
     private static final Logger log = LoggerFactory.getLogger(SubAgentDelegation.class);
@@ -70,6 +81,27 @@ public final class SubAgentDelegation {
             {"type":"object","properties":{"task":{"type":"string",\
             "description":"The complete task. The agent cannot see this conversation, so include every file name, requirement and detail it needs."}},\
             "required":["task"]}""";
+
+    /**
+     * What one orchestrator turn hands to its delegations.
+     *
+     * @param owner      session owner (logging)
+     * @param sessionId  session id (logging)
+     * @param clients    the chat client for a sub-agent (blank provider/model resolve to the
+     *                   session's); {@code null} or a non-AgentScope client skips that sub-agent
+     * @param resultGate applied to a sub-agent's final text before the orchestrator sees it
+     * @param onAgent    delegation start/end, or {@code null}
+     * @param onTool     the sub-agents' tool calls, or {@code null}
+     */
+    public record TurnContext(String owner, String sessionId,
+            Function<SubAgentDefinition, ChatModelClient> clients, UnaryOperator<String> resultGate,
+            Consumer<AgentEvent> onAgent, Consumer<ToolEvent> onTool) {
+
+        public TurnContext {
+            Objects.requireNonNull(clients, "clients");
+            resultGate = resultGate == null ? UnaryOperator.identity() : resultGate;
+        }
+    }
 
     private final SubAgentRegistry registry;
     private final MultiAgentLimits limits;
@@ -83,49 +115,67 @@ public final class SubAgentDelegation {
         return !registry.isEmpty();
     }
 
+    /** {@link #toolsFor(List, TurnContext)} without logging context or event sinks. */
+    public List<AgentTool> toolsFor(List<AgentTool> sessionTools,
+            Function<SubAgentDefinition, ChatModelClient> clients, UnaryOperator<String> resultGate) {
+        return toolsFor(sessionTools, new TurnContext(null, null, clients, resultGate, null, null));
+    }
+
     /**
      * The delegate tools for one orchestrator turn. Call once per turn (the tool
      * snapshot): the concurrency limit and the time budget start here.
      *
      * @param sessionTools the owner's tools this turn, without delegate tools
-     * @param clients      the chat client for a sub-agent (blank provider/model resolve
-     *                     to the session's); {@code null} skips that sub-agent
-     * @param resultGate   applied to a sub-agent's final text before the orchestrator
-     *                     sees it (output moderation)
      */
-    public List<AgentTool> toolsFor(List<AgentTool> sessionTools,
-            Function<SubAgentDefinition, ChatModelClient> clients, UnaryOperator<String> resultGate) {
+    public List<AgentTool> toolsFor(List<AgentTool> sessionTools, TurnContext context) {
         if (registry.isEmpty()) {
             return List.of();
         }
-        Turn turn = new Turn(limits, TurnTimings.current());
+        Turn turn = new Turn(limits, TurnTimings.current(), context);
         List<AgentTool> tools = new ArrayList<>();
         for (SubAgentRegistry.Offered offered : registry.offeredFor(sessionTools)) {
-            ChatModelClient client = clients.apply(offered.definition());
+            ChatModelClient client = context.clients().apply(offered.definition());
             if (!(client instanceof AgentScopeChatClient agentScope)) {
                 log.debug("sub-agent {} not offered: needs the agentscope runtime and a configured model",
                         offered.definition().id());
                 continue;
             }
-            tools.add(new DelegateTool(offered, agentScope.model(), turn, resultGate));
+            tools.add(new DelegateTool(offered, agentScope.model(), turn));
         }
         return List.copyOf(tools);
     }
 
-    /** Per-turn shared limits: concurrent delegations and the wall-clock deadline. */
+    /** Per-turn shared state: limits, deadline, usage collector, sinks. */
     private static final class Turn {
         final Semaphore slots;
         final long deadlineNanos;
         final TurnTimings collector;
+        final TurnContext context;
 
-        Turn(MultiAgentLimits limits, TurnTimings collector) {
+        Turn(MultiAgentLimits limits, TurnTimings collector, TurnContext context) {
             this.slots = new Semaphore(limits.maxConcurrent());
             this.deadlineNanos = System.nanoTime() + limits.turnBudget().toNanos();
             this.collector = collector;
+            this.context = context;
         }
 
         long remainingNanos() {
             return deadlineNanos - System.nanoTime();
+        }
+    }
+
+    /** One delegation: ids, the cancel handle, and whether the client went away. */
+    private static final class Run {
+        final String runId = UUID.randomUUID().toString().substring(0, 8);
+        volatile CompletableFuture<?> future;
+        volatile boolean clientGone;
+
+        void cancel() {
+            clientGone = true;
+            CompletableFuture<?> f = future;
+            if (f != null) {
+                f.cancel(true);
+            }
         }
     }
 
@@ -135,14 +185,12 @@ public final class SubAgentDelegation {
         private final List<AgentTool> tools;
         private final Model model;
         private final Turn turn;
-        private final UnaryOperator<String> resultGate;
 
-        DelegateTool(SubAgentRegistry.Offered offered, Model model, Turn turn, UnaryOperator<String> resultGate) {
+        DelegateTool(SubAgentRegistry.Offered offered, Model model, Turn turn) {
             this.definition = offered.definition();
             this.tools = offered.tools();
-            this.model = new UsageRecordingModel(model, turn.collector);
+            this.model = new UsageRecordingModel(model, turn.collector, definition.id());
             this.turn = turn;
-            this.resultGate = resultGate == null ? UnaryOperator.identity() : resultGate;
         }
 
         @Override
@@ -174,27 +222,40 @@ public final class SubAgentDelegation {
             if (!turn.slots.tryAcquire()) {
                 return "error: too many sub-agents running at once; wait for one to finish";
             }
-            String runId = UUID.randomUUID().toString().substring(0, 8);
+            Run run = new Run();
             long started = System.nanoTime();
-            log.info("sub-agent start: agentId={} runId={} taskChars={}", definition.id(), runId, task.length());
-            String outcome = "error";
+            log.info("sub-agent start: sessionId={} owner={} agentId={} runId={} taskChars={}",
+                    turn.context.sessionId(), turn.context.owner(), definition.id(), run.runId, task.length());
+            log.debug("sub-agent task: agentId={} runId={} task={}", definition.id(), run.runId, task);
+            emit(run, AgentEvent.start(run.runId, definition.id(), preview(task)));
+            String result = null;
             try {
-                String result = run(task);
-                outcome = result.startsWith("error:") ? "error" : "ok";
+                result = run(task, run);
                 return result;
             } finally {
                 turn.slots.release();
-                log.info("sub-agent end: agentId={} runId={} outcome={} ms={}", definition.id(), runId, outcome,
-                        (System.nanoTime() - started) / 1_000_000);
+                boolean failed = result == null || result.startsWith("error:");
+                log.info("sub-agent end: sessionId={} owner={} agentId={} runId={} outcome={} ms={} resultChars={}",
+                        turn.context.sessionId(), turn.context.owner(), definition.id(), run.runId,
+                        failed ? "error" : "ok", (System.nanoTime() - started) / 1_000_000,
+                        result == null ? 0 : result.length());
+                log.debug("sub-agent result: agentId={} runId={} result={}", definition.id(), run.runId, result);
+                emit(run, AgentEvent.end(run.runId, definition.id(), preview(task),
+                        failed ? null : preview(result),
+                        failed ? (result == null ? "failed" : result) : null));
             }
         }
 
-        private String run(String task) {
-            SubAgentTool subAgent = new SubAgentTool(this::newAgent,
+        private String run(String task, Run run) {
+            SubAgentTool subAgent = new SubAgentTool(() -> newAgent(run),
                     SubAgentConfig.builder().toolName(name()).forwardEvents(false).build());
             CompletableFuture<ToolResultBlock> future = subAgent
                     .callAsync(ToolCallParam.builder().input(Map.of("message", task)).build())
                     .toFuture();
+            run.future = future;
+            if (run.clientGone) {
+                future.cancel(true);
+            }
             try {
                 ToolResultBlock block = future.get(Math.max(1, turn.remainingNanos()), TimeUnit.NANOSECONDS);
                 return finish(block);
@@ -205,17 +266,27 @@ public final class SubAgentDelegation {
                 future.cancel(true);
                 Thread.currentThread().interrupt();
                 return "error: sub-agent '" + definition.id() + "' was cancelled";
+            } catch (java.util.concurrent.CancellationException ex) {
+                return "error: sub-agent '" + definition.id() + "' was cancelled (client disconnected)";
             } catch (ExecutionException ex) {
                 Throwable cause = ex.getCause() == null ? ex : ex.getCause();
-                log.warn("sub-agent {} failed", definition.id(), cause);
+                log.warn("sub-agent {} failed (runId={})", definition.id(), run.runId, cause);
                 return "error: sub-agent '" + definition.id() + "' failed: " + reason(cause);
             }
         }
 
-        private ReActAgent newAgent() {
+        private ReActAgent newAgent(Run run) {
             Toolkit toolkit = new Toolkit();
+            AgentToolBridge.Observer observer = event -> {
+                if (event.phase() == ToolEvent.Phase.END) {
+                    log.debug("sub-agent tool call: agentId={} runId={} name={} error={} arguments={} result={}",
+                            definition.id(), run.runId, event.name(), event.error(), event.argumentsJson(),
+                            event.result());
+                }
+                emitTool(run, event.fromAgent(definition.id(), run.runId));
+            };
             for (AgentTool tool : tools) {
-                toolkit.registerAgentTool(new AgentToolBridge(tool));
+                toolkit.registerAgentTool(new AgentToolBridge(tool, observer));
             }
             return ReActAgent.builder()
                     .name(definition.id())
@@ -228,6 +299,33 @@ public final class SubAgentDelegation {
                     .build();
         }
 
+        /** Event delivery failing means the client is gone: stop the delegation. */
+        private void emit(Run run, AgentEvent event) {
+            Consumer<AgentEvent> sink = turn.context.onAgent();
+            if (sink == null || run.clientGone) {
+                return;
+            }
+            try {
+                sink.accept(event);
+            } catch (RuntimeException ex) {
+                log.debug("sub-agent event not delivered, cancelling runId={}: {}", run.runId, ex.toString());
+                run.cancel();
+            }
+        }
+
+        private void emitTool(Run run, ToolEvent event) {
+            Consumer<ToolEvent> sink = turn.context.onTool();
+            if (sink == null || run.clientGone) {
+                return;
+            }
+            try {
+                sink.accept(event);
+            } catch (RuntimeException ex) {
+                log.debug("sub-agent tool event not delivered, cancelling runId={}: {}", run.runId, ex.toString());
+                run.cancel();
+            }
+        }
+
         private String finish(ToolResultBlock block) {
             String text = text(block);
             if (block.getState() == ToolResultState.ERROR) {
@@ -237,7 +335,7 @@ public final class SubAgentDelegation {
             if (text.isEmpty() || text.equals("(No response)")) {
                 return "error: sub-agent '" + definition.id() + "' returned no result";
             }
-            return truncate(resultGate.apply(text));
+            return truncate(turn.context.resultGate().apply(text));
         }
 
         private static String text(ToolResultBlock block) {
@@ -262,6 +360,13 @@ public final class SubAgentDelegation {
             return text;
         }
         return text.substring(0, RESULT_LIMIT) + "\n[truncated: " + (text.length() - RESULT_LIMIT) + " more chars]";
+    }
+
+    static String preview(String text) {
+        if (text == null || text.length() <= EVENT_PREVIEW_LIMIT) {
+            return text;
+        }
+        return text.substring(0, EVENT_PREVIEW_LIMIT) + "…";
     }
 
     private static String task(String argumentsJson) {

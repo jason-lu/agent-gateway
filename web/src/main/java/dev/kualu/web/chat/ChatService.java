@@ -1,6 +1,7 @@
 package dev.kualu.web.chat;
 
 import dev.kualu.agentscope.SubAgentDelegation;
+import dev.kualu.llm.AgentEvent;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.agents.MultiAgentLimits;
@@ -183,14 +184,49 @@ public class ChatService {
      * never fail a turn, so errors are logged and dropped.
      */
     private void recordUsageQuietly(Session session, TokenUsage usage) {
+        recordUsageQuietly(session, null, usage);
+    }
+
+    private void recordUsageQuietly(Session session, String agentId, TokenUsage usage) {
         if (usage == null || usage.isEmpty()) {
             return;
         }
         try {
-            tokenUsageStore.record(session.owner(), session.id(), usage, Instant.now());
+            tokenUsageStore.record(session.owner(), session.id(), agentId, usage, Instant.now());
         } catch (RuntimeException ex) {
             log.warn("token-usage record failed for session={}", session.id(), ex);
         }
+    }
+
+    /**
+     * Stores a chat turn's usage: one orchestrator row (the turn total minus the
+     * sub-agents' shares) plus one row per sub-agent (spec S2.11, V17), so the rows
+     * still sum to the turn total.
+     */
+    private void recordTurnUsageQuietly(Session session, TurnTimings collector) {
+        if (collector == null) {
+            return;
+        }
+        TokenUsage total = collector.tokenUsage();
+        Map<String, TokenUsage> byAgent = collector.agentTokenUsage();
+        TokenUsage orchestrator = total;
+        for (TokenUsage share : byAgent.values()) {
+            orchestrator = minus(orchestrator, share);
+        }
+        recordUsageQuietly(session, null, orchestrator);
+        byAgent.forEach((agentId, usage) -> recordUsageQuietly(session, agentId, usage));
+    }
+
+    private static TokenUsage minus(TokenUsage a, TokenUsage b) {
+        if (a == null || b == null) {
+            return a;
+        }
+        return new TokenUsage(
+                Math.max(0, a.promptTokens() - b.promptTokens()),
+                Math.max(0, a.completionTokens() - b.completionTokens()),
+                Math.max(0, a.totalTokens() - b.totalTokens()),
+                Math.max(0, a.reasoningTokens() - b.reasoningTokens()),
+                Math.max(0, a.cachedTokens() - b.cachedTokens()));
     }
 
     @PreDestroy
@@ -233,25 +269,34 @@ public class ChatService {
      * is rebuilt per request — request-only, never stored.
      */
     private ToolLoop toolLoop(Session session, ChatModelClient client, String userContent) {
+        return toolLoop(session, client, userContent, null, null);
+    }
+
+    private ToolLoop toolLoop(Session session, ChatModelClient client, String userContent,
+            Consumer<AgentEvent> onAgent, Consumer<ToolEvent> onTool) {
         String owner = session.owner();
-        return new ToolLoop(client, () -> withSubAgents(session, client, toolsFor(owner)),
+        return new ToolLoop(client, () -> withSubAgents(session, client, toolsFor(owner), onAgent, onTool),
                 () -> semanticMemory.preamble(owner, userContent));
     }
 
     /**
      * Adds the turn's delegate tools (spec agentscope-migration S2.11). Sub-agents get
      * the owner's tools minus delegate tools, a blank model means the session's
-     * client, and their results pass the output moderation gate.
+     * client, and their results pass the output moderation gate. Their activity goes
+     * to {@code onAgent} / {@code onTool} (P4.3).
      */
-    private List<AgentTool> withSubAgents(Session session, ChatModelClient sessionClient, List<AgentTool> tools) {
+    private List<AgentTool> withSubAgents(Session session, ChatModelClient sessionClient, List<AgentTool> tools,
+            Consumer<AgentEvent> onAgent, Consumer<ToolEvent> onTool) {
         if (!subAgents.enabled()) {
             return tools;
         }
-        List<AgentTool> delegates = subAgents.toolsFor(tools,
+        List<AgentTool> delegates = subAgents.toolsFor(tools, new SubAgentDelegation.TurnContext(
+                session.owner(), session.id(),
                 def -> def.model().isBlank()
                         ? sessionClient
                         : llmSettings.clientForModel(def.provider(), def.model()),
-                text -> moderation.gateDelegated(session.owner(), session.id(), text));
+                text -> moderation.gateDelegated(session.owner(), session.id(), text),
+                onAgent, onTool));
         if (delegates.isEmpty()) {
             return tools;
         }
@@ -288,13 +333,23 @@ public class ChatService {
             } catch (LlmException ex) {
                 throw new UpstreamLlmException(ex.getMessage(), ex);
             } finally {
-                recordUsageQuietly(session, collector == null ? null : collector.tokenUsage());
+                recordTurnUsageQuietly(session, collector);
             }
         }
     }
 
     public String chatStream(Session session, String content, List<String> images, String providerId, String model,
             Consumer<String> onDelta, Consumer<ToolEvent> onTool) {
+        return chatStream(session, content, images, providerId, model, onDelta, onTool, null);
+    }
+
+    /**
+     * Streamed turn. {@code onAgent} receives sub-agent delegation start/end
+     * (spec S2.11); sub-agent tool calls arrive on {@code onTool} with
+     * {@link ToolEvent#agentId()} set. Neither passes the moderation segment gate.
+     */
+    public String chatStream(Session session, String content, List<String> images, String providerId, String model,
+            Consumer<String> onDelta, Consumer<ToolEvent> onTool, Consumer<AgentEvent> onAgent) {
         ChatModelClient client = requireLlm(session.owner(), providerId, model);
         // See chat(): the inline compressor rebinds the thread-local, not this reference.
         TurnTimings collector = TurnTimings.current();
@@ -309,7 +364,7 @@ public class ChatService {
             try {
                 // Tool events are loop metadata, not model text: they bypass the
                 // moderation segment gate and reach the caller unchanged.
-                String reply = toolLoop(session, client, effective)
+                String reply = toolLoop(session, client, effective, onAgent, onTool)
                         .run(session.memory(), effective, images, sink, onTool);
                 if (gate != null) {
                     gate.finish();
@@ -333,7 +388,7 @@ public class ChatService {
                         ? new UpstreamLlmException(llm.getMessage(), llm)
                         : ex;
             } finally {
-                recordUsageQuietly(session, collector == null ? null : collector.tokenUsage());
+                recordTurnUsageQuietly(session, collector);
             }
         }
     }

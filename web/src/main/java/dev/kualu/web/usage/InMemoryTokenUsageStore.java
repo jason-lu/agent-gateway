@@ -17,17 +17,25 @@ public class InMemoryTokenUsageStore implements TokenUsageStore {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
-    private record Event(String owner, TokenUsage usage, Instant at) {
+    /** One stored consumption event; {@code agentId} is {@code null} for the orchestrator. */
+    public record Event(String owner, String sessionId, String agentId, TokenUsage usage, Instant at) {
     }
 
     private final List<Event> events = Collections.synchronizedList(new ArrayList<>());
 
     @Override
-    public void record(String owner, String sessionId, TokenUsage usage, Instant at) {
+    public void record(String owner, String sessionId, String agentId, TokenUsage usage, Instant at) {
         if (usage == null || usage.isEmpty()) {
             return;
         }
-        events.add(new Event(owner, usage, at));
+        events.add(new Event(owner, sessionId, agentId, usage, at));
+    }
+
+    /** Everything recorded so far, oldest first (tests). */
+    public List<Event> events() {
+        synchronized (events) {
+            return List.copyOf(events);
+        }
     }
 
     @Override

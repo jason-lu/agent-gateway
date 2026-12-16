@@ -36,17 +36,17 @@ public class PostgresTokenUsageStore implements TokenUsageStore {
     }
 
     @Override
-    public void record(String owner, String sessionId, TokenUsage usage, Instant at) {
+    public void record(String owner, String sessionId, String agentId, TokenUsage usage, Instant at) {
         if (usage == null || usage.isEmpty()) {
             return;
         }
         jdbc.update("""
                 insert into agent.token_usage_events
-                    (created_at, owner, session_id, prompt_tokens, completion_tokens,
+                    (created_at, owner, session_id, agent_id, prompt_tokens, completion_tokens,
                      total_tokens, reasoning_tokens, cached_tokens)
-                values (?, ?, ?::uuid, ?, ?, ?, ?, ?)
+                values (?, ?, ?::uuid, ?, ?, ?, ?, ?, ?)
                 """,
-                Timestamp.from(at), owner, sessionId,
+                Timestamp.from(at), owner, sessionId, agentId,
                 usage.promptTokens(), usage.completionTokens(), usage.totalTokens(),
                 usage.reasoningTokens(), usage.cachedTokens());
     }
