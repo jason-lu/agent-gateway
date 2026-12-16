@@ -1,7 +1,10 @@
 package dev.kualu.web.chat;
 
+import dev.kualu.agentscope.SubAgentDelegation;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.ChatMessage;
+import dev.kualu.llm.agents.MultiAgentLimits;
+import dev.kualu.llm.agents.SubAgentRegistry;
 import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.ToolSpec;
@@ -71,6 +74,7 @@ public class ChatService {
     private final SemanticMemory semanticMemory;
     private final TokenUsageStore tokenUsageStore;
     private final Executor compressExecutor;
+    private final SubAgentDelegation subAgents;
 
     @Autowired
     public ChatService(
@@ -83,9 +87,10 @@ public class ChatService {
             TurnMetrics turnMetrics,
             dev.kualu.web.moderation.ModerationService moderation,
             SemanticMemory semanticMemory,
-            TokenUsageStore tokenUsageStore) {
+            TokenUsageStore tokenUsageStore,
+            SubAgentDelegation subAgents) {
         this(sessionStore, llmSettings, compressors, tools, mcpManagers, userMcpRegistries,
-                turnMetrics, moderation, newDaemonExecutor(), semanticMemory, tokenUsageStore);
+                turnMetrics, moderation, newDaemonExecutor(), semanticMemory, tokenUsageStore, subAgents);
     }
 
     /** Visible for tests: semantic memory off (keeps older call sites compiling). */
@@ -119,7 +124,7 @@ public class ChatService {
                 turnMetrics, moderation, compressExecutor, semanticMemory, new InMemoryTokenUsageStore());
     }
 
-    /** Visible for tests: full control, including the usage store under test. */
+    /** Visible for tests: full control, including the usage store under test; no sub-agents. */
     ChatService(
             SessionStore sessionStore,
             LlmSettingsService llmSettings,
@@ -132,6 +137,26 @@ public class ChatService {
             Executor compressExecutor,
             SemanticMemory semanticMemory,
             TokenUsageStore tokenUsageStore) {
+        this(sessionStore, llmSettings, compressors, tools, mcpManagers, userMcpRegistries,
+                turnMetrics, moderation, compressExecutor, semanticMemory, tokenUsageStore,
+                new SubAgentDelegation(SubAgentRegistry.empty(), MultiAgentLimits.DEFAULTS));
+    }
+
+    /** Visible for tests: full control, sub-agent delegation included. */
+    ChatService(
+            SessionStore sessionStore,
+            LlmSettingsService llmSettings,
+            ObjectProvider<MemoryCompressor> compressors,
+            List<AgentTool> tools,
+            ObjectProvider<McpConnectionManager> mcpManagers,
+            ObjectProvider<UserMcpRegistry> userMcpRegistries,
+            TurnMetrics turnMetrics,
+            dev.kualu.web.moderation.ModerationService moderation,
+            Executor compressExecutor,
+            SemanticMemory semanticMemory,
+            TokenUsageStore tokenUsageStore,
+            SubAgentDelegation subAgents) {
+        this.subAgents = subAgents;
         this.sessionStore = sessionStore;
         this.llmSettings = llmSettings;
         this.compressor = compressors.getIfAvailable();
@@ -207,9 +232,33 @@ public class ChatService {
      * run(), and the semantic-memory preamble (policy + {@code 【用户记忆】} block)
      * is rebuilt per request — request-only, never stored.
      */
-    private ToolLoop toolLoop(String owner, ChatModelClient client, String userContent) {
-        return new ToolLoop(client, () -> toolsFor(owner),
+    private ToolLoop toolLoop(Session session, ChatModelClient client, String userContent) {
+        String owner = session.owner();
+        return new ToolLoop(client, () -> withSubAgents(session, client, toolsFor(owner)),
                 () -> semanticMemory.preamble(owner, userContent));
+    }
+
+    /**
+     * Adds the turn's delegate tools (spec agentscope-migration S2.11). Sub-agents get
+     * the owner's tools minus delegate tools, a blank model means the session's
+     * client, and their results pass the output moderation gate.
+     */
+    private List<AgentTool> withSubAgents(Session session, ChatModelClient sessionClient, List<AgentTool> tools) {
+        if (!subAgents.enabled()) {
+            return tools;
+        }
+        List<AgentTool> delegates = subAgents.toolsFor(tools,
+                def -> def.model().isBlank()
+                        ? sessionClient
+                        : llmSettings.clientForModel(def.provider(), def.model()),
+                text -> moderation.gateDelegated(session.owner(), session.id(), text));
+        if (delegates.isEmpty()) {
+            return tools;
+        }
+        List<AgentTool> all = new ArrayList<>(tools.size() + delegates.size());
+        all.addAll(tools);
+        all.addAll(delegates);
+        return all;
     }
 
     public boolean isLlmConfigured() {
@@ -231,7 +280,7 @@ public class ChatService {
             String effective = gateInput(session, content);
             try {
                 // The tool loop commits the user turn, any tool rounds, and the reply.
-                String reply = toolLoop(session.owner(), client, effective).run(session.memory(), effective, images);
+                String reply = toolLoop(session, client, effective).run(session.memory(), effective, images);
                 String finalReply = moderation.gateOutput(session.memory(), session.owner(), session.id(), reply);
                 persistAppendedQuietly(session);
                 scheduleCompress(session);
@@ -260,7 +309,7 @@ public class ChatService {
             try {
                 // Tool events are loop metadata, not model text: they bypass the
                 // moderation segment gate and reach the caller unchanged.
-                String reply = toolLoop(session.owner(), client, effective)
+                String reply = toolLoop(session, client, effective)
                         .run(session.memory(), effective, images, sink, onTool);
                 if (gate != null) {
                     gate.finish();

@@ -191,6 +191,32 @@ public class ModerationService {
     }
 
     /**
+     * Output gate for a sub-agent's result before it returns to the orchestrator
+     * (spec agentscope-migration S2.11): the same checks and audit as
+     * {@link #gateOutput}, but the text is only returned, never written to memory.
+     * BLOCK yields the standard refusal, REDACT the masked text.
+     */
+    public String gateDelegated(String owner, String sessionId, String text) {
+        if (moderator == null) {
+            return text;
+        }
+        Optional<ModerationHit> hit = moderator.checkL1(text, Direction.OUTPUT);
+        if (hit.isEmpty()) {
+            hit = l2Check(owner, sessionId, Direction.OUTPUT, text);
+        }
+        if (hit.isEmpty()) {
+            return text;
+        }
+        ModerationHit finding = hit.get();
+        record(owner, sessionId, Direction.OUTPUT, finding, text);
+        return switch (finding.action()) {
+            case BLOCK -> ModerationMessages.OUTPUT_REFUSAL;
+            case REDACT -> moderator.redact(text, finding);
+            case FLAG -> text;
+        };
+    }
+
+    /**
      * L2 semantic check. Block mode needs the verdict inline (it decides the
      * disposition). Flag mode is audit-only: the check is submitted to
      * {@code moderation-audit} and this returns "no finding" at once — the

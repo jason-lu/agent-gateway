@@ -315,7 +315,7 @@ public class AppConfig {
     /**
      * Configured sub-agents (spec agentscope-migration S2.11). Validated at startup;
      * per-turn tool intersection happens in {@link dev.kualu.llm.agents.SubAgentRegistry#offeredFor}.
-     * Not wired into chat turns until delegation lands (P4.2).
+     * Chat turns use it through {@link dev.kualu.agentscope.SubAgentDelegation}.
      */
     @Bean
     public dev.kualu.llm.agents.SubAgentRegistry subAgentRegistry(SubAgentProperties properties) {
@@ -330,6 +330,13 @@ public class AppConfig {
     @Bean
     public dev.kualu.llm.agents.MultiAgentLimits multiAgentLimits(SubAgentProperties properties) {
         return properties.limits();
+    }
+
+    /** Delegate tools for chat turns; offered only under {@code llm.runtime=agentscope}. */
+    @Bean
+    public dev.kualu.agentscope.SubAgentDelegation subAgentDelegation(
+            dev.kualu.llm.agents.SubAgentRegistry registry, dev.kualu.llm.agents.MultiAgentLimits limits) {
+        return new dev.kualu.agentscope.SubAgentDelegation(registry, limits);
     }
 
     /**

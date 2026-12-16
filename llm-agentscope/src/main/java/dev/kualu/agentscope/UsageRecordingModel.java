@@ -1,0 +1,79 @@
+package dev.kualu.agentscope;
+
+import dev.kualu.llm.TokenUsage;
+import dev.kualu.llm.metrics.TurnTimings;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.model.ChatResponse;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.model.ToolSchema;
+import reactor.core.publisher.Flux;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Adds each model round's usage to the orchestrator turn's {@link TurnTimings}, so
+ * {@code done.tokenUsage} and the usage stores include sub-agent tokens (spec S2.11).
+ * Sub-agent rounds run on Reactor threads, which can't see the turn's thread-local,
+ * so the collector is captured up front. The last usage seen in a round wins, as in
+ * {@link AgentScopeChatClient}.
+ */
+final class UsageRecordingModel implements Model {
+
+    private final Model delegate;
+    private final TurnTimings collector;
+
+    UsageRecordingModel(Model delegate, TurnTimings collector) {
+        this.delegate = Objects.requireNonNull(delegate, "delegate");
+        this.collector = collector;
+    }
+
+    @Override
+    public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+        if (collector == null) {
+            return delegate.stream(messages, tools, options);
+        }
+        AtomicReference<TokenUsage> last = new AtomicReference<>();
+        return delegate.stream(messages, tools, options)
+                .doOnNext(response -> {
+                    if (response.getUsage() != null) {
+                        last.set(AgentScopeChatClient.toUsage(response.getUsage()));
+                    }
+                })
+                .doFinally(signal -> {
+                    TokenUsage usage = last.getAndSet(null);
+                    if (usage != null) {
+                        synchronized (collector) {
+                            collector.addTokenUsage(usage);
+                        }
+                    }
+                });
+    }
+
+    @Override
+    public String getModelName() {
+        return delegate.getModelName();
+    }
+
+    @Override
+    public boolean supportsNativeStructuredOutput() {
+        return delegate.supportsNativeStructuredOutput();
+    }
+
+    @Override
+    public boolean supportsNativeStructuredOutputWithTools() {
+        return delegate.supportsNativeStructuredOutputWithTools();
+    }
+
+    @Override
+    public boolean supportsToolChoiceSpecific() {
+        return delegate.supportsToolChoiceSpecific();
+    }
+
+    @Override
+    public int getContextWindowSize() {
+        return delegate.getContextWindowSize();
+    }
+}

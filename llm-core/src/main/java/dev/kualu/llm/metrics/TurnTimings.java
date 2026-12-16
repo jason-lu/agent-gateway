@@ -127,14 +127,25 @@ public final class TurnTimings {
      */
     public static void recordTokenUsage(TokenUsage usage) {
         TurnTimings t = BOUND.get();
-        if (t != null && usage != null) {
-            t.tokensRecorded = true;
-            t.tokenPrompt += usage.promptTokens();
-            t.tokenCompletion += usage.completionTokens();
-            t.tokenTotal += usage.totalTokens();
-            t.tokenReasoning += usage.reasoningTokens();
-            t.tokenCached += usage.cachedTokens();
-            t.lastPromptTokens = usage.promptTokens();
+        if (t != null) {
+            t.addTokenUsage(usage);
+        }
+    }
+
+    /**
+     * Instance form of {@link #recordTokenUsage}, for work that runs off the turn's
+     * thread (sub-agents on Reactor threads) and so can't see the thread-local.
+     * Callers must not run concurrently with the turn's own recording.
+     */
+    public void addTokenUsage(TokenUsage usage) {
+        if (usage != null) {
+            tokensRecorded = true;
+            tokenPrompt += usage.promptTokens();
+            tokenCompletion += usage.completionTokens();
+            tokenTotal += usage.totalTokens();
+            tokenReasoning += usage.reasoningTokens();
+            tokenCached += usage.cachedTokens();
+            lastPromptTokens = usage.promptTokens();
         }
     }
 
