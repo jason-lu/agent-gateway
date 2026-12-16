@@ -50,6 +50,17 @@ agent:
       prefix: ${OSS_PREFIX:office/}
       access-key-id: ${OSS_ACCESS_KEY_ID:}
       access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
+    # In-browser previews (/api/v1/previews/**): Office files are converted to
+    # PDF by headless LibreOffice and cached on local disk. Needs `soffice`
+    # on the PATH (or an absolute path); without it previews 502 and the UI
+    # falls back to downloading.
+    preview:
+      enabled: ${AGENT_PREVIEW_ENABLED:true}
+      soffice: ${AGENT_PREVIEW_SOFFICE:soffice}
+      cache-dir: ${AGENT_PREVIEW_CACHE_DIR:output/preview-cache}
+      timeout: ${AGENT_PREVIEW_TIMEOUT:90s}
+      max-concurrent: ${AGENT_PREVIEW_MAX_CONCURRENT:1}
+      cache-ttl: ${AGENT_PREVIEW_CACHE_TTL:7d}
   db:
     url: ${AGENT_DB_URL:}
     username: ${AGENT_DB_USERNAME:postgres}

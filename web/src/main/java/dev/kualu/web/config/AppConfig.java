@@ -13,9 +13,11 @@ import dev.kualu.web.api.ApiDtos.ErrorResponse;
 import dev.kualu.web.auth.InMemoryRefreshTokenStore;
 import dev.kualu.web.auth.JwtAuthenticationFilter;
 import dev.kualu.web.auth.UserPasswordStore;
+import dev.kualu.web.files.ArtifactPreviewService;
 import dev.kualu.web.files.ArtifactStore;
 import dev.kualu.web.files.LocalArtifactStore;
 import dev.kualu.web.files.OssArtifactStore;
+import dev.kualu.web.files.SofficePdfConverter;
 import dev.kualu.web.session.ImageRef;
 import dev.kualu.web.session.SessionStore;
 import jakarta.servlet.http.HttpServletRequest;
@@ -23,6 +25,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -414,6 +417,24 @@ public class AppConfig {
         Path root = Path.of(properties.dir());
         log.info("file-artifacts configured: store=local dir={}", root.toAbsolutePath().normalize());
         return new LocalArtifactStore(root);
+    }
+
+    /**
+     * PDF previews of Office artifacts via headless LibreOffice. Absent when
+     * {@code agent.files.preview.enabled=false}; the preview endpoint then 404s
+     * and the UI falls back to downloading.
+     */
+    @Bean
+    @ConditionalOnProperty(prefix = "agent.files.preview", name = "enabled", havingValue = "true", matchIfMissing = true)
+    public ArtifactPreviewService artifactPreviewService(ArtifactStore store, PreviewProperties properties) {
+        Path cacheDir = Path.of(properties.cacheDir());
+        log.info("file-previews configured: soffice={} cache-dir={} max-concurrent={} timeout={}s ttl={}",
+                properties.soffice(), cacheDir.toAbsolutePath().normalize(), properties.maxConcurrent(),
+                properties.timeout().toSeconds(), properties.cacheTtl());
+        return new ArtifactPreviewService(store,
+                new SofficePdfConverter(properties.soffice(), cacheDir.resolve("profiles"), properties.timeout()),
+                cacheDir, properties.maxConcurrent(), properties.queueWait(), properties.maxInputBytes(),
+                properties.cacheTtl(), Clock.systemUTC());
     }
 
     /**
