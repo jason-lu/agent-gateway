@@ -1,6 +1,6 @@
 ---
 feature: agentscope-migration
-status: draft
+status: done
 updated: 2026-12-21
 source: feat/agentscope-migration
 ---
@@ -407,9 +407,14 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
   - **`MultiAgentRuntimeTest`** (web, 1 case): the real stack end to end (`SessionController` → `ChatService` → `AgentScopeChatClient` → `SubAgentDelegation` → a fake `exec` bean) against a scripted upstream. Pins the SSE order (`tool:start` delegate → `agent:start` → `tool:start/end@coder` → `agent:end` → `tool:end` delegate → `done`), the `agent` and sub-agent `tool` JSON fields (absent `agentId`/`runId` on orchestrator tools, absent `resultPreview`/`error` where they don't apply), `done.usage` as the turn total, and the per-agent usage rows. This closes the P4.3 note about the untested `agent` JSON shape. The S2.13 cases for limits, permission intersection, truncation, cancellation and logging are covered in `SubAgentDelegationTest` (P4.2/P4.3) instead of being repeated here.
   - **UI smoke** (local, `AGENT_STORE=memory`, `AGENT_RUNTIME=agentscope`, exec on a temp workspaces root, MCP off, `mimo-v2.6-pro`, Playwright on Edge): asked in Chinese for a Python script `fib.py` printing the first 10 Fibonacci numbers, run, with the output reported. The model delegated to `coder` on its own (`sub-agent start ... taskChars=176`); `coder` made 6 `exec` calls and ended `outcome=ok` after 18 s; `fib.py` landed in `<root>/admin/`; the reply quoted the output. The page showed `delegate_coder 已完成`, the nested `coder 子任务完成 · 6 次工具调用` header, the task line and six `exec` rows. Turn total 28.5 s; tokens prompt 9,560 / completion 1,149 / cached 5,632; orchestrator context stayed at 2,030 (`ctx`), so the coder's work did not enter the main chat's context. No WARN/ERROR beyond the memory-store startup notice.
   - **P4 complete.**
-- [ ] P5.1 Flip the default to `agentscope`; after the soak period, delete legacy code (S2.14 step 4); update the README
+- [x] P5.1 Flip the default to `agentscope`; after the soak period, delete legacy code (S2.14 step 4); update the README
   - [x] Defaults flipped (2026-12-21, `feat/p5.1-default-agentscope`): `LlmRuntime.DEFAULT`, `LlmProperties` / `McpProperties` `@DefaultValue`, and `application.yml` (`AGENT_RUNTIME` / `AGENT_MCP_RUNTIME` both default `agentscope`); `legacy` stays selectable for rollback. README lists both switches and the `llm-agentscope` module. Production already ran both switches explicitly, so the flip changes nothing there.
-  - [ ] Soak, then delete the legacy code (S2.14 step 4) and the `legacy` value of both switches
+  - Deployed 2026-12-21 22:13 CST (`master` @ `f157448`, PID 100468; backups `*.pre-p51`). Health UP, `LLM chat runtime: agentscope`.
+  - [x] Legacy code deleted (2026-12-21, `refactor/p5.1-remove-legacy-runtime`). The soak was cut short by decision: production had run on AgentScope for a week (trials above).
+    - **llm-core, deleted:** `LlmClient`, `IdleWatchdog`, `ToolCallAccumulator`, `SseContentDeltas`, `SseDelta`, `ToolCallFragment`, `ChatResponses`, `TokenUsages`; the in-house MCP stack `McpSession`, `McpSessionExpiredException`, `StdioTransport`, `StreamableHttpTransport`, `JsonRpc`, `McpTransport`, and `McpSessionFactory.legacy()`. Kept and moved: `GET /models` → `ModelCatalog.list`, the stall text → `LlmErrorMessages.STALL_MESSAGE`, the HTTPS rule → `McpUrls.requireTrustedUrl`. `McpConnectionManager` now always takes a `McpSessionFactory`.
+    - **Switches removed:** `LlmRuntime`, `llm.runtime` / `AGENT_RUNTIME`, `agent.tools.mcp.runtime` / `AGENT_MCP_RUNTIME`. `ChatModelClientFactory(imageSource, idleTimeout)` always builds `AgentScopeChatClient`; `McpProperties.sessionFactory()` and the CLI always use `SdkMcpSessionFactory`. A leftover value in an `.env` is ignored. The startup line `LLM chat runtime: ...` is gone.
+    - **Tests:** deleted `LlmClientTest`, `LlmClientContractTest`, `McpSessionTest`, `StdioTransportTest`, `StreamableHttpTransportTest` and their fakes. `ChatModelClientContractTest` stays abstract with the AgentScope subclass. `listModels` and HTTPS cases moved to `ModelCatalogTest` / `McpUrlsTest`. Test doubles extend a small `StubChatModel` per module instead of `LlmClient`; `McpConnectionManagerTest` and `ToolLoopMcpIntegrationTest` run on a `FakeMcpConnection`. The hanging-`tools/list` case went with the JSON-RPC layer: per-call deadlines are now the SDK session's (`SdkMcpSessionTest`).
+    - **Rollback** is now code-only: restore the `*.pre-p51` release on the server.
 - [ ] PX (on demand) Anthropic / Gemini protocols: `protocol` column migration, admin API/DTO + frontend select, extension module + factory case (S2.3)
 
 ## 已决事项（原「待确认」）
@@ -437,3 +442,4 @@ All decided 2026-12-13:
 - 2026-12-14: P3.1: keep `MemoryCompressor`. Core has no compaction; the harness's `ConversationCompactor` fails non-destructive folding, the summary marker and the bounded summary/input criteria. Memory joins OAuth, reconnect and naming as permanently in-house. Added P3.2 (summariser and moderator onto `ChatModelClient`).
 - 2026-12-14: P3.2 merged (PR #10) and deployed to production at 23:49, widening the chat trial to the summariser and moderator. Day-1 baseline of both trials: no errors; the only non-startup WARNs were scanner 404s (unrelated) and one benign MCP SDK 405 on the optional server-push stream.
 - 2026-12-21: Both production trials closed with nothing AgentScope-attributable (sub-agents unexercised in production). P5.1 started: defaults flipped to `agentscope`.
+- 2026-12-21: Defaults deployed; then legacy runtime, in-house MCP protocol layer and both runtime switches deleted. Migration complete apart from PX.

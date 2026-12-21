@@ -3,7 +3,7 @@ package dev.kualu.web.chat;
 import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.ToolSpec;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.llm.memory.MemoryEntry;
@@ -89,7 +89,7 @@ class ChatServiceSemanticMemoryTest {
     }
 
     /** Records payloads and tool specs; answers with plain text. */
-    static final class RecordingLlm extends LlmClient {
+    static final class RecordingLlm extends StubChatModel {
         final List<List<ChatMessage>> payloads = new ArrayList<>();
         final List<List<ToolSpec>> tools = new ArrayList<>();
 
@@ -97,7 +97,6 @@ class ChatServiceSemanticMemoryTest {
             super(new LlmConfig("http://localhost", "key", "model"));
         }
 
-        @Override
         public String chat(List<ChatMessage> messages, Integer maxTokens) {
             payloads.add(List.copyOf(messages));
             return "REPLY";
@@ -107,11 +106,6 @@ class ChatServiceSemanticMemoryTest {
         @Override
         public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> toolSpecs, Integer maxTokens) {
             return new AssistantTurn(chat(messages, maxTokens), List.of());
-        }
-
-        @Override
-        public String chatStream(List<ChatMessage> messages, java.util.function.Consumer<String> onDelta) {
-            return chat(messages);
         }
 
         @Override
@@ -145,7 +139,7 @@ class ChatServiceSemanticMemoryTest {
         return provider;
     }
 
-    private static LlmSettingsService llmSettings(LlmClient client) {
+    private static LlmSettingsService llmSettings(ChatModelClient client) {
         LlmSettingsService settings = mock(LlmSettingsService.class);
         when(settings.clientFor(any(), any(), any())).thenReturn(client);
         when(settings.isConfigured()).thenReturn(client != null);

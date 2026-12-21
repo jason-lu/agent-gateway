@@ -7,6 +7,9 @@ import com.google.gson.JsonParser;
 /** Formats HTTP and API error payloads into readable {@link LlmException} messages. */
 public final class LlmErrorMessages {
 
+    /** A stream that stays silent past the idle timeout is aborted with this message. */
+    public static final String STALL_MESSAGE = "大模型长时间未响应，已中断本次回答";
+
     private LlmErrorMessages() {
     }
 

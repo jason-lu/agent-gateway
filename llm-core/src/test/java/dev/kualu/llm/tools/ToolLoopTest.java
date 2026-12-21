@@ -8,7 +8,8 @@ import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.ToolCall;
 import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.ToolSpec;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
+import dev.kualu.llm.StubChatModel;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.metrics.TurnTimings;
@@ -56,7 +57,7 @@ class ToolLoopTest {
     }
 
     /** Scripted model: each request consumes the next canned turn. */
-    static class ScriptedLlm extends LlmClient {
+    static class ScriptedLlm extends StubChatModel {
         final Deque<AssistantTurn> script = new ArrayDeque<>();
         final List<List<ChatMessage>> requests = new ArrayList<>();
 
@@ -200,7 +201,7 @@ class ToolLoopTest {
 
         // No tools: the request omits the tools field and carries the payload unchanged.
         List<ChatMessage> plain = new ArrayList<>();
-        LlmClient bare = new LlmClient(new LlmConfig("http://localhost", "key", "model")) {
+        ChatModelClient bare = new StubChatModel(new LlmConfig("http://localhost", "key", "model")) {
             @Override
             public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools) {
                 plain.addAll(messages);
@@ -393,7 +394,7 @@ class ToolLoopTest {
     @Test
     void withoutToolsThePlainTextPathIsUsedAndMemoryGetsTheTurn() {
         // No tools configured: the loop still calls complete(), with an empty tool set.
-        LlmClient llm = new LlmClient(new LlmConfig("http://localhost", "key", "model")) {
+        ChatModelClient llm = new StubChatModel(new LlmConfig("http://localhost", "key", "model")) {
             @Override
             public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools) {
                 return new AssistantTurn("plain", List.of());
@@ -411,7 +412,7 @@ class ToolLoopTest {
     @Test
     void userTurnImagesAreSentToTheModelAndCommitted() {
         List<List<ChatMessage>> requests = new ArrayList<>();
-        LlmClient llm = new LlmClient(new LlmConfig("http://localhost", "key", "model")) {
+        ChatModelClient llm = new StubChatModel(new LlmConfig("http://localhost", "key", "model")) {
             @Override
             public AssistantTurn complete(List<ChatMessage> messages, List<ToolSpec> tools) {
                 requests.add(List.copyOf(messages));

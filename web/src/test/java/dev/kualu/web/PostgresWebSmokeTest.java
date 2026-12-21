@@ -1,6 +1,6 @@
 package dev.kualu.web;
 
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -69,7 +69,7 @@ class PostgresWebSmokeTest {
     private dev.kualu.web.llm.LlmSettingsService llmSettings;
 
     @MockitoBean
-    private LlmClient llmClient;
+    private ChatModelClient llmClient;
 
     @BeforeEach
     void wireLlm() {

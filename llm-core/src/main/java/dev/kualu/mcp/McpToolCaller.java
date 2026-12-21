@@ -4,7 +4,7 @@ import com.google.gson.JsonObject;
 
 import java.time.Duration;
 
-/** Invokes a remote MCP tool; satisfied by {@link McpSession#callTool}. */
+/** Invokes a remote MCP tool; satisfied by {@link McpConnection#callTool}. */
 @FunctionalInterface
 public interface McpToolCaller {
 

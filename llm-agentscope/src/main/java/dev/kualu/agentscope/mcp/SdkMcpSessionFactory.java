@@ -1,11 +1,10 @@
 package dev.kualu.agentscope.mcp;
 
-import dev.kualu.agentscope.LlmRuntime;
 import dev.kualu.mcp.McpConnection;
 import dev.kualu.mcp.McpException;
 import dev.kualu.mcp.McpServerConfig;
 import dev.kualu.mcp.McpSessionFactory;
-import dev.kualu.mcp.StreamableHttpTransport;
+import dev.kualu.mcp.McpUrls;
 import dev.kualu.mcp.auth.McpAuth;
 import io.modelcontextprotocol.client.McpAsyncClient;
 import io.modelcontextprotocol.client.McpClient;
@@ -29,7 +28,7 @@ import java.util.Objects;
 /**
  * Opens MCP connections through the MCP Java SDK 0.17.2, used directly rather than
  * through AgentScope's wrapper (which drops {@code list_changed} and adds nothing we
- * need; spec S2.10). Selected with {@code AGENT_MCP_RUNTIME=agentscope}.
+ * need; spec S2.10).
  */
 public final class SdkMcpSessionFactory implements McpSessionFactory {
 
@@ -38,17 +37,6 @@ public final class SdkMcpSessionFactory implements McpSessionFactory {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
 
     private static final Logger log = LoggerFactory.getLogger(SdkMcpSessionFactory.class);
-
-    /**
-     * The MCP stack for {@code AGENT_MCP_RUNTIME}: the in-house one for {@code legacy},
-     * the SDK one for {@code agentscope}.
-     */
-    public static McpSessionFactory forRuntime(LlmRuntime runtime) {
-        return switch (Objects.requireNonNull(runtime, "runtime")) {
-            case LEGACY -> McpSessionFactory.legacy();
-            case AGENTSCOPE -> new SdkMcpSessionFactory();
-        };
-    }
 
     @Override
     public McpConnection open(McpServerConfig server, McpAuth auth, Duration handshakeTimeout) {
@@ -85,7 +73,7 @@ public final class SdkMcpSessionFactory implements McpSessionFactory {
     }
 
     private McpConnection openHttp(McpServerConfig server, McpAuth auth, Duration handshakeTimeout) {
-        URI uri = URI.create(StreamableHttpTransport.requireTrustedUrl(server.url()));
+        URI uri = URI.create(McpUrls.requireTrustedUrl(server.url()));
         String endpoint = (uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath())
                 + (uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery());
         ChallengeRecordingHttpClient[] http = new ChallengeRecordingHttpClient[1];

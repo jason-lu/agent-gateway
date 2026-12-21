@@ -4,11 +4,9 @@ import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.tools.ExecTool;
 import dev.kualu.llm.tools.WebSearchTool;
 import dev.kualu.agentscope.ChatModelClientFactory;
-import dev.kualu.agentscope.LlmRuntime;
 import dev.kualu.agentscope.mcp.SdkMcpSessionFactory;
 import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
-import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.mcp.McpConnectionManager;
@@ -24,7 +22,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 public class Main {
 
@@ -52,29 +49,17 @@ public class Main {
             }
         }
 
-        LlmClient client = LlmClient.fromEnvironment();
-        LlmRuntime runtime;
-        LlmRuntime mcpRuntime;
-        try {
-            Map<String, String> dotenv = LlmConfig.loadDotEnv(Path.of(".env"));
-            runtime = runtime(System.getenv("AGENT_RUNTIME"), dotenv);
-            mcpRuntime = runtime("AGENT_MCP_RUNTIME", System.getenv("AGENT_MCP_RUNTIME"), dotenv);
-        } catch (IllegalArgumentException e) {
-            System.err.println(e.getMessage());
-            return;
-        }
-        // Chat turns, the summariser and moderation all follow AGENT_RUNTIME (spec P3.2).
-        ChatModelClientFactory chatClients = new ChatModelClientFactory(runtime, new dev.kualu.http.HttpClient(),
-                ImageSource.passThrough(), client.config().idleTimeout());
-        ChatModelClient chat = chatClients.create(client.config());
-        log.info("chat runtime: {}", runtime.id());
+        LlmConfig config = LlmConfig.fromEnvironment();
+        // Chat turns, the summariser and moderation share one client (spec P3.2).
+        ChatModelClientFactory chatClients = new ChatModelClientFactory(ImageSource.passThrough(), config.idleTimeout());
+        ChatModelClient chat = chatClients.create(config);
         MemoryCompressor compressor = memoryCompressor(chat);
         var moderator = noModeration ? null : contentModerator(chat);
         if (noModeration) {
             log.warn("content moderation disabled by --no-moderation: nothing filters input or output");
         }
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-        McpConnectionManager mcp = mcpManager(mcpRuntime);
+        McpConnectionManager mcp = mcpManager();
         List<AgentTool> staticTools = new ArrayList<>();
         staticTools.addAll(execTools());
         staticTools.addAll(webSearchTools());
@@ -88,24 +73,6 @@ public class Main {
             mcp.close();
             chatClients.close();
         }
-    }
-
-    /**
-     * {@code AGENT_RUNTIME} with the same precedence as the {@code LLM_*} settings: the
-     * process environment wins over {@code .env}; unset means {@link LlmRuntime#DEFAULT}.
-     *
-     * @throws IllegalArgumentException for an unknown value
-     */
-    static LlmRuntime runtime(String processEnv, Map<String, String> dotenv) {
-        return runtime("AGENT_RUNTIME", processEnv, dotenv);
-    }
-
-    /** Same precedence for any runtime switch ({@code AGENT_RUNTIME}, {@code AGENT_MCP_RUNTIME}). */
-    static LlmRuntime runtime(String key, String processEnv, Map<String, String> dotenv) {
-        if (processEnv != null && !processEnv.isBlank()) {
-            return LlmRuntime.parse(processEnv);
-        }
-        return LlmRuntime.parse(dotenv.get(key));
     }
 
     /**
@@ -136,13 +103,13 @@ public class Main {
     }
 
     /**
-     * Builds the MCP manager from {@code AGENT_MCP_*} and the {@code mcp.json} file;
-     * {@code runtime} ({@code AGENT_MCP_RUNTIME}) picks the in-house or the SDK MCP stack.
+     * Builds the MCP manager (MCP Java SDK stack) from {@code AGENT_MCP_*} and the
+     * {@code mcp.json} file.
      */
-    static McpConnectionManager mcpManager(LlmRuntime runtime) {
+    static McpConnectionManager mcpManager() {
         if (!Boolean.parseBoolean(envOr("AGENT_MCP_ENABLED", "true"))) {
             log.info("mcp configured: enabled=false");
-            return new McpConnectionManager(List.of());
+            return new McpConnectionManager(List.of(), new SdkMcpSessionFactory());
         }
         String path = envOr("AGENT_MCP_CONFIG", "./mcp.json");
         List<McpServerConfig> servers = McpJsonConfig.load(Path.of(path));
@@ -154,8 +121,7 @@ public class Main {
                 Integer.parseInt(envOr("AGENT_MCP_OUTPUT_LIMIT", "3000")),
                 Duration.ofSeconds(Long.parseLong(envOr("AGENT_MCP_REFRESH", "300"))),
                 null,
-                SdkMcpSessionFactory.forRuntime(runtime));
-        log.info("mcp runtime: {}", runtime.id());
+                new SdkMcpSessionFactory());
         manager.start();
         return manager;
     }

@@ -1,7 +1,7 @@
 package dev.kualu.web.mcp;
 
 import dev.kualu.mcp.McpServerConfig;
-import dev.kualu.mcp.StreamableHttpTransport;
+import dev.kualu.mcp.McpUrls;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -58,7 +58,7 @@ public record UserMcpServer(
                 throw new IllegalArgumentException("http server '" + name + "' needs a url");
             }
             try {
-                StreamableHttpTransport.requireTrustedUrl(url);
+                McpUrls.requireTrustedUrl(url);
             } catch (IllegalArgumentException ex) {
                 throw new IllegalArgumentException(
                         "http server '" + name + "' must use an https url (loopback excepted): " + url);

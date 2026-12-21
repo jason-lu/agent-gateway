@@ -11,9 +11,9 @@ import dev.kualu.llm.LlmException;
 import dev.kualu.llm.ToolCall;
 import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.ChatModelClient;
-import dev.kualu.llm.client.IdleWatchdog;
 import dev.kualu.llm.client.ImageSource;
 import dev.kualu.llm.client.LlmConfig;
+import dev.kualu.llm.client.LlmErrorMessages;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,9 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The {@link ChatModelClient} contract, run against every implementation. Derived from
- * {@code LlmClientTest} (the behaviour the app was built against) plus the cases the
- * AgentScope spike added. Asserts what callers rely on — wire shape, parsed turns,
+ * The {@link ChatModelClient} contract. Derived from the removed in-house client's
+ * tests (the behaviour the app was built against) plus the cases the AgentScope
+ * spike added; kept abstract so a future backend runs the same suite. Asserts what callers rely on — wire shape, parsed turns,
  * user-facing error texts, streaming, usage, stall and cancellation — and leaves
  * internal wording of structural errors to each implementation.
  */
@@ -547,7 +547,7 @@ abstract class ChatModelClientContractTest {
                 () -> client(root + "/v1", Duration.ofMillis(600)).completeStream(hi(), List.of(), seen::add));
         long ms = (System.nanoTime() - start) / 1_000_000;
 
-        assertEquals(IdleWatchdog.STALL_MESSAGE, ex.getMessage());
+        assertEquals(LlmErrorMessages.STALL_MESSAGE, ex.getMessage());
         assertEquals(List.of("par"), seen);
         assertTrue(ms < 10_000, "stall should abort promptly, took " + ms + "ms");
     }

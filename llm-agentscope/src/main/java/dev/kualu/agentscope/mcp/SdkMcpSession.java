@@ -7,7 +7,6 @@ import dev.kualu.mcp.McpCallResult;
 import dev.kualu.mcp.McpConnection;
 import dev.kualu.mcp.McpException;
 import dev.kualu.mcp.McpRemoteTool;
-import dev.kualu.mcp.McpSession;
 import dev.kualu.mcp.auth.McpAuth;
 import io.modelcontextprotocol.client.McpAsyncClient;
 import io.modelcontextprotocol.client.transport.StdioClientTransport;
@@ -47,8 +46,11 @@ import java.util.function.Supplier;
  */
 final class SdkMcpSession implements McpConnection {
 
-    /** Same page cap as the in-house {@code McpSession}. */
+    /** Pagination stops after this many {@code tools/list} pages. */
     static final int MAX_TOOL_PAGES = 50;
+    /** {@code clientInfo} sent in {@code initialize}. */
+    static final String CLIENT_NAME = "dev.kualu.agent";
+    static final String CLIENT_VERSION = "1.0";
 
     private static final Logger log = LoggerFactory.getLogger(SdkMcpSession.class);
     private static final McpJsonMapper JSON = McpJsonMapper.getDefault();
@@ -307,6 +309,6 @@ final class SdkMcpSession implements McpConnection {
 
     /** Client name and version sent in {@code initialize}, shared with the in-house stack. */
     static McpSchema.Implementation clientInfo() {
-        return new McpSchema.Implementation(McpSession.CLIENT_NAME, McpSession.CLIENT_VERSION);
+        return new McpSchema.Implementation(CLIENT_NAME, CLIENT_VERSION);
     }
 }

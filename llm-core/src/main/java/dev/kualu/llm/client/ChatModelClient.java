@@ -9,9 +9,9 @@ import java.util.function.Consumer;
 
 /**
  * One model round-trip with function calling: what {@link dev.kualu.llm.tools.ToolLoop}
- * needs from a backend. {@link LlmClient} is the in-house OpenAI-compatible
- * implementation; other backends (e.g. the AgentScope bridge) plug in here so the
- * loop's behaviour stays identical whichever transport carries the request.
+ * needs from a backend. The implementation is the AgentScope-backed client in
+ * {@code llm-agentscope}; the seam keeps the loop, the summariser and the moderator
+ * free of framework types.
  *
  * <p>Contract shared by every implementation:
  * <ul>
@@ -20,7 +20,7 @@ import java.util.function.Consumer;
  *       upstream reported none.</li>
  *   <li>Failures surface as {@link dev.kualu.llm.LlmException} with a user-readable
  *       message (see {@link LlmErrorMessages}); a stalled stream fails with
- *       {@link IdleWatchdog#STALL_MESSAGE}.</li>
+ *       {@link LlmErrorMessages#STALL_MESSAGE}.</li>
  *   <li>Streamed text deltas reach {@code onDelta} as they arrive, on the calling thread
  *       or not, but never after the method returns.</li>
  * </ul>

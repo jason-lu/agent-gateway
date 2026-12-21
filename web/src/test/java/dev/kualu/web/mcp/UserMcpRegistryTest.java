@@ -29,7 +29,7 @@ class UserMcpRegistryTest {
 
     private static UserMcpRegistry registry(UserMcpServerStore store, UserToolEnvStore toolEnv) {
         return new UserMcpRegistry(store, toolEnv,
-                new McpProperties(true, "./mcp.json", 60, 8000, 300, List.of(), "legacy"));
+                new McpProperties(true, "./mcp.json", 60, 8000, 300, List.of()));
     }
 
     @Test
