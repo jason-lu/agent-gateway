@@ -22,7 +22,7 @@ public record McpProperties(
         @DefaultValue("3000") int outputLimit,
         @DefaultValue("300") long refreshSeconds,
         List<Server> servers,
-        @DefaultValue("legacy") String runtime) {
+        @DefaultValue("agentscope") String runtime) {
 
     public McpProperties {
         if (enabled) {

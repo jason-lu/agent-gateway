@@ -11,8 +11,8 @@ public enum LlmRuntime {
     LEGACY,
     AGENTSCOPE;
 
-    /** The runtime used when nothing is configured. */
-    public static final LlmRuntime DEFAULT = LEGACY;
+    /** The runtime used when nothing is configured ({@code legacy} stays selectable for rollback until P5 deletes it). */
+    public static final LlmRuntime DEFAULT = AGENTSCOPE;
 
     /**
      * Parses a configured value, case-insensitively. Blank means {@link #DEFAULT}; anything

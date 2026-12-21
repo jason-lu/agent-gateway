@@ -1,7 +1,7 @@
 ---
 feature: agentscope-migration
 status: draft
-updated: 2026-12-15
+updated: 2026-12-21
 source: feat/agentscope-migration
 ---
 
@@ -349,7 +349,7 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
     - **0 WARN/ERROR** after startup.
   - **CLI:** piped one `exec` turn into `:cli:run`; it printed the tool output and exited on EOF. (Unrelated: the local `office-mcp` stdio server fails to start, `No module named 'oss2'`, on either runtime.)
   - **P1 complete.** Next: run `agentscope` as the default in a real environment for the soak period (S2.14), then P2.
-- [ ] **Trial (S2.14)**, started 2026-12-13 23:04 CST. The only environment is production (`kuanslab.com`); deployed from `feat/agentscope-migration` @ `cd56a5d` via `deploy.ps1 backend` with `AGENT_RUNTIME=agentscope` in the uploaded `.env`. Health UP; startup logged `LLM chat runtime: agentscope`; no new WARN/ERROR.
+- [x] **Trial (S2.14)**, started 2026-12-13 23:04 CST, closed 2026-12-21 (see the final check below). The only environment is production (`kuanslab.com`); deployed from `feat/agentscope-migration` @ `cd56a5d` via `deploy.ps1 backend` with `AGENT_RUNTIME=agentscope` in the uploaded `.env`. Health UP; startup logged `LLM chat runtime: agentscope`; no new WARN/ERROR.
   - **Watch:** `journalctl -u agent-web` for ERROR / `UpstreamLlmException`, the `turn-timing ... endpoint=stream` lines (ttft, rounds, tokens), and token-usage stats vs. the week before.
   - **Rollback, runtime only:** on the server, set `AGENT_RUNTIME=legacy` in `/opt/personal-assistant/.env` and `sudo systemctl restart agent-web`.
   - **Rollback, full code:** restore `agent-web-1.0-SNAPSHOT.jar.pre-agentscope` and `.env.pre-agentscope` (backups of the Dec 11 release, taken before the deploy), then restart.
@@ -368,15 +368,21 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
     - **Effect:** delegations now stream `agent` events and attributed sub-agent `tool` events, which the UI nests under `delegate_coder`; sub-agent tokens get their own `token_usage_events` rows (`agent_id = 'coder'`); a failed event send stops the delegation.
     - **Watch (in addition):** `sub-agent end ... outcome=error` lines, `sub-agent event not delivered, cancelling` (DEBUG, so only with the level raised), and `select agent_id, sum(total_tokens) from agent.token_usage_events where created_at > '2026-12-16 21:12+08' group by 1` for the coder's share.
     - **Rollback, this release:** restore `agent-web-1.0-SNAPSHOT.jar.pre-p44` and `.env.pre-p44` (the 12-16 19:21 P4.2 release), then restart. V17 stays: the column is nullable and the older jar never writes it. The older frontend ignores the new fields, so it needs no rollback for the backend to go back.
+  - **Final check, 2026-12-21** (journal from 12-16 21:00; PID 33494 since 12-16 22:51, the PR #18 release; both switches `agentscope`): **nothing AgentScope-attributable. Trial closed.**
+    - 46 turns (`turn-timing`), 0 `UpstreamLlmException`; latency normal (e.g. 20 rounds / 23 tools in 82 s). 3 `memory-compress` runs, all succeeded. No `moderation classifier` timeouts or failures.
+    - 140 ERROR, all `HttpRequestMethodNotSupportedException` (GET on a POST-only path) in bursts of 7/14 between 12-19 and 12-21, logged with a full stack by `ApiExceptionHandler.handleGeneric`. Same handler issue as the scanner 404s; unrelated to the migration. Source path/client not checked (nginx access log not read).
+    - 1 × `async tool-digest failed ... LLM response had no content` (12-16 23:26), on the AgentScope client. Most likely a reasoning-only reply; tool results were left unchanged as designed and the compression right after it succeeded. Watch for repeats, not a blocker.
+    - Not exercised: **no sub-agent delegation** since the 12-16 deploy (0 `sub-agent start`), so the sub-agent path rests on the local UI smoke and `MultiAgentRuntimeTest`. Traffic was light.
 - [x] P2.1 MCP gap analysis against the S2.10 table (recorded in S2.10: SDK `McpSyncClient` directly, protocol layer only; gaps are the OAuth 401 path, repeated-cursor paging and the 404 retry)
 - [x] P2.2 SDK MCP stack behind `AGENT_MCP_RUNTIME` (option (b), S2.10): `SdkMcpProbeTest` (8 probes), `SdkMcpSessionTest` (13 behaviour cases incl. manager end-to-end), in-house MCP tests unchanged and green
-- [ ] P2.3 MCP trial: `AGENT_MCP_RUNTIME=agentscope` in production. After a clean trial, delete `McpSession` / `StdioTransport` / `StreamableHttpTransport` / `JsonRpc` with P5
+- [x] P2.3 MCP trial: `AGENT_MCP_RUNTIME=agentscope` in production, closed 2026-12-21. After a clean trial, delete `McpSession` / `StdioTransport` / `StreamableHttpTransport` / `JsonRpc` with P5
   - **Started:** 2026-12-13 23:55 CST (PID 50055) on the release with PR #7's code (deployed 23:50 from `0095500`), alongside the chat trial (`AGENT_RUNTIME=agentscope`). `AGENT_MCP_RUNTIME=agentscope` is set in the server `.env` and in the local `agent/.env`, so later deploys keep it.
   - **First start:** `office` (stdio) connected through `SdkMcpSession` with 20 tools (same as on legacy). It negotiated protocol `2025-11-25`; legacy got `2025-06-18`. No errors.
   - **Watch:** connects and reconnects (`mcp server connected` / `connection lost`), tool counts, OAuth refreshes (`credentials refreshed, retrying once`), `mcp stdio server ... exited`, and office tool calls timing out with the process still alive (probe #5, the one unshimmed gap).
   - **Rollback, MCP only:** set `AGENT_MCP_RUNTIME=legacy` in `/opt/personal-assistant/.env` and `sudo systemctl restart agent-web`. Chat stays on its own switch.
   - **Rollback, full code:** restore `agent-web-1.0-SNAPSHOT.jar.pre-mcp` and `.env.pre-mcp` (the release before #7, still on the chat trial), then restart.
   - **Exit criteria:** about a week with no MCP errors attributable to the SDK and tool calls working as before. Then flip the default with P5.1.
+  - **Final check, 2026-12-21** (same window as the chat trial's): no MCP errors attributable to the SDK. `office` (20 tools), `moji_weather` (9) and `github` (49) connected after every restart with unchanged tool counts; 0 `connection lost`, 0 OAuth refreshes. One `github` initialize timeout (12-17 22:00), reconnected by backoff 20 s later. The two `office exited` + `NoClassDefFoundError` WARNs (12-16 21:12, 22:51) are the known old-JVM shutdown after the jar swap. **Trial closed.**
   - **Day 1 (to 12-14 23:48):** no errors. One SDK-only WARN at 12-13 23:56: `LifecycleInitializer: Handling exception … Invalid SSE response. Status code: 405`. After initialising, the SDK opens the optional GET server-push stream; an HTTP MCP server that doesn't offer it answers 405, which the spec allows, and the session carries on. Benign. If it repeats on every connect, consider lowering that logger. Restarted on the P3.2 release (12-14 23:49); office reconnected on the SDK stack with protocol `2025-11-25`.
 - [x] P3.1 Memory compaction evaluation (2026-12-14, S2.9): **keep `MemoryCompressor`.** AgentScope's compaction lives in `agentscope-harness`, and it is destructive, uses a fixed user-role summary, and has no summary cap or input bound
 - [x] P3.2 (2026-12-14, PR #10): `MemoryCompressor` and `LlmModerator` take `ChatModelClient`; web (`LlmSettingsService.defaultClient` / `clientForModel`) and CLI build them through the runtime factory, so they follow `AGENT_RUNTIME`. A new contract case (`complete_interrupted_returnsPromptlyAndAbortsTheUpstream`, both clients) pins what the moderator's `Future.cancel(true)` on its single executor thread relies on. In production since 12-14 23:49 (see Trial)
@@ -402,6 +408,8 @@ Following the narrow-test rules in CLAUDE.md: every phase names its exact test c
   - **UI smoke** (local, `AGENT_STORE=memory`, `AGENT_RUNTIME=agentscope`, exec on a temp workspaces root, MCP off, `mimo-v2.6-pro`, Playwright on Edge): asked in Chinese for a Python script `fib.py` printing the first 10 Fibonacci numbers, run, with the output reported. The model delegated to `coder` on its own (`sub-agent start ... taskChars=176`); `coder` made 6 `exec` calls and ended `outcome=ok` after 18 s; `fib.py` landed in `<root>/admin/`; the reply quoted the output. The page showed `delegate_coder 已完成`, the nested `coder 子任务完成 · 6 次工具调用` header, the task line and six `exec` rows. Turn total 28.5 s; tokens prompt 9,560 / completion 1,149 / cached 5,632; orchestrator context stayed at 2,030 (`ctx`), so the coder's work did not enter the main chat's context. No WARN/ERROR beyond the memory-store startup notice.
   - **P4 complete.**
 - [ ] P5.1 Flip the default to `agentscope`; after the soak period, delete legacy code (S2.14 step 4); update the README
+  - [x] Defaults flipped (2026-12-21, `feat/p5.1-default-agentscope`): `LlmRuntime.DEFAULT`, `LlmProperties` / `McpProperties` `@DefaultValue`, and `application.yml` (`AGENT_RUNTIME` / `AGENT_MCP_RUNTIME` both default `agentscope`); `legacy` stays selectable for rollback. README lists both switches and the `llm-agentscope` module. Production already ran both switches explicitly, so the flip changes nothing there.
+  - [ ] Soak, then delete the legacy code (S2.14 step 4) and the `legacy` value of both switches
 - [ ] PX (on demand) Anthropic / Gemini protocols: `protocol` column migration, admin API/DTO + frontend select, extension module + factory case (S2.3)
 
 ## 已决事项（原「待确认」）
@@ -428,3 +436,4 @@ All decided 2026-12-13:
 - 2026-12-13: PR #7 merged; MCP trial started in production (P2.3) alongside the chat trial. The office server came up on the SDK stack with 20 tools and protocol 2025-11-25.
 - 2026-12-14: P3.1: keep `MemoryCompressor`. Core has no compaction; the harness's `ConversationCompactor` fails non-destructive folding, the summary marker and the bounded summary/input criteria. Memory joins OAuth, reconnect and naming as permanently in-house. Added P3.2 (summariser and moderator onto `ChatModelClient`).
 - 2026-12-14: P3.2 merged (PR #10) and deployed to production at 23:49, widening the chat trial to the summariser and moderator. Day-1 baseline of both trials: no errors; the only non-startup WARNs were scanner 404s (unrelated) and one benign MCP SDK 405 on the optional server-push stream.
+- 2026-12-21: Both production trials closed with nothing AgentScope-attributable (sub-agents unexercised in production). P5.1 started: defaults flipped to `agentscope`.

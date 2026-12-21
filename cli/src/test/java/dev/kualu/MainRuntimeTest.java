@@ -29,22 +29,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class MainRuntimeTest {
 
     @Test
-    void unsetEverywhere_isLegacy() {
-        assertEquals(LlmRuntime.LEGACY, Main.runtime(null, Map.of()));
-        assertEquals(LlmRuntime.LEGACY, Main.runtime("  ", Map.of("AGENT_RUNTIME", "")));
+    void unsetEverywhere_isAgentScope() {
+        assertEquals(LlmRuntime.AGENTSCOPE, Main.runtime(null, Map.of()));
+        assertEquals(LlmRuntime.AGENTSCOPE, Main.runtime("  ", Map.of("AGENT_RUNTIME", "")));
+        assertEquals(LlmRuntime.AGENTSCOPE, Main.runtime("AGENT_MCP_RUNTIME", null, Map.of()));
     }
 
     @Test
     void dotenvApplies_whenTheProcessEnvIsUnset() {
-        assertEquals(LlmRuntime.AGENTSCOPE, Main.runtime(null, Map.of("AGENT_RUNTIME", "agentscope")));
+        assertEquals(LlmRuntime.LEGACY, Main.runtime(null, Map.of("AGENT_RUNTIME", "legacy")));
     }
 
     @Test
     void mcpRuntimeReadsItsOwnKey_independentOfTheChatRuntime() {
-        Map<String, String> dotenv = Map.of("AGENT_RUNTIME", "agentscope");
-        assertEquals(LlmRuntime.LEGACY, Main.runtime("AGENT_MCP_RUNTIME", null, dotenv));
-        assertEquals(LlmRuntime.AGENTSCOPE,
-                Main.runtime("AGENT_MCP_RUNTIME", null, Map.of("AGENT_MCP_RUNTIME", "agentscope")));
+        Map<String, String> dotenv = Map.of("AGENT_RUNTIME", "legacy");
+        assertEquals(LlmRuntime.AGENTSCOPE, Main.runtime("AGENT_MCP_RUNTIME", null, dotenv));
+        assertEquals(LlmRuntime.LEGACY,
+                Main.runtime("AGENT_MCP_RUNTIME", null, Map.of("AGENT_MCP_RUNTIME", "legacy")));
     }
 
     @Test
