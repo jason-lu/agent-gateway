@@ -16,6 +16,7 @@ A modular Java LLM toolkit: shared core library, interactive CLI chat, and a Spr
 ```
 agent/
   llm-core/          # library: dev.kualu.http + dev.kualu.llm (JPMS: dev.kualu.agent)
+  llm-agentscope/    # AgentScope-backed chat client, MCP SDK stack, sub-agents (classpath)
   cli/               # terminal entry: dev.kualu.Main
   web/               # Spring Boot web gateway
   docs/compose/spec/ # feature specs
@@ -37,6 +38,7 @@ Every user picks a concrete model in the chat window (`GET /api/v1/llm/models` l
 | Base URL | `LLM_BASE_URL` | `BASE_URL` | `llm.base-url` |
 | API key | `LLM_API_KEY` | `API_KEY` | `llm.api-key` |
 | Model | `LLM_MODEL` | `MODEL` | `llm.model` |
+| LLM runtime | `AGENT_RUNTIME` | — | `llm.runtime` (default `agentscope`; `legacy` = in-house client, rollback only until it is removed). Chat turns, the summariser and LLM moderation follow it |
 | JWT secret | `AGENT_JWT_SECRET` | — | `agent.security.jwt-secret` (min 32 chars, required to start web) |
 | JWT TTL | `AGENT_JWT_TTL` | — | `agent.security.jwt-ttl` (default `2h`, access-token lifetime) |
 | Idle timeout | `AGENT_REFRESH_IDLE_TIMEOUT` | — | `agent.security.refresh-idle-timeout` (default `24h`) |
@@ -61,6 +63,7 @@ Every user picks a concrete model in the chat window (`GET /api/v1/llm/models` l
 | MCP config file | `AGENT_MCP_CONFIG` | — | `agent.tools.mcp.config` (default `./mcp.json`) |
 | MCP call timeout | `AGENT_MCP_TIMEOUT` | — | `agent.tools.mcp.default-timeout-seconds` (default `60`) |
 | MCP output limit | `AGENT_MCP_OUTPUT_LIMIT` | — | `agent.tools.mcp.output-limit` (default `3000`) |
+| MCP client stack | `AGENT_MCP_RUNTIME` | — | `agent.tools.mcp.runtime` (default `agentscope` = MCP Java SDK; `legacy` = in-house, rollback only) |
 | MCP tool refresh | `AGENT_MCP_REFRESH` | — | `agent.tools.mcp.refresh-seconds` (default `300`, `0` disables) |
 | Web search tool | `AGENT_WEBSEARCH_ENABLED` | — | `agent.tools.websearch.enabled` (default `true`; registered only when an API key is present) |
 | Web search API key | `TAVILY_API_KEY` | — | `agent.tools.websearch.api-key` (no default — get one at tavily.com) |

@@ -9,7 +9,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * {@code dev.kualu.web.llm.LlmSettingsService}.
  *
  * @param runtime which backend carries chat turns: {@code legacy} (in-house client) or
- *                {@code agentscope} (bound from {@code AGENT_RUNTIME}; validated at startup)
+ *                {@code agentscope} (default; bound from {@code AGENT_RUNTIME}; validated at startup)
  */
 @ConfigurationProperties(prefix = "llm")
 public record LlmProperties(
@@ -17,5 +17,5 @@ public record LlmProperties(
         String apiKey,
         String model,
         @DefaultValue("90") long idleTimeoutSeconds,
-        @DefaultValue("legacy") String runtime) {
+        @DefaultValue("agentscope") String runtime) {
 }
