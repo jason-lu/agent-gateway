@@ -1,7 +1,7 @@
 package dev.kualu.web.chat;
 
 import dev.kualu.llm.ChatMessage;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.web.llm.LlmSettingsService;
 import dev.kualu.web.metrics.TurnMetrics;
 import dev.kualu.web.session.InMemorySessionStore;
@@ -52,7 +52,7 @@ class ChatServiceStreamTest {
 
     @Test
     void chatStreamCollectsDeltasAndPersistsTurns() {
-        LlmClient client = mock(LlmClient.class);
+        ChatModelClient client = mock(ChatModelClient.class);
         when(client.completeStream(anyList(), anyList(), any())).thenAnswer(invocation -> {
             @SuppressWarnings("unchecked")
             var onDelta = (java.util.function.Consumer<String>) invocation.getArgument(2);
@@ -80,7 +80,7 @@ class ChatServiceStreamTest {
 
     @Test
     void chatStreamForwardsToolLifecycleEvents() {
-        LlmClient client = mock(LlmClient.class);
+        ChatModelClient client = mock(ChatModelClient.class);
         var rounds = new AtomicInteger();
         when(client.completeStream(anyList(), anyList(), any())).thenAnswer(invocation -> {
             if (rounds.getAndIncrement() == 0) {
@@ -137,7 +137,7 @@ class ChatServiceStreamTest {
     void flagModeModerationForwardsDeltasUnbatched() throws Exception {
         // Gray-release mode must not batch deltas into sentence segments: the
         // segment gate is skipped there, so each delta reaches the client as-is.
-        LlmClient client = mock(LlmClient.class);
+        ChatModelClient client = mock(ChatModelClient.class);
         when(client.completeStream(anyList(), anyList(), any())).thenAnswer(invocation -> {
             @SuppressWarnings("unchecked")
             var onDelta = (java.util.function.Consumer<String>) invocation.getArgument(2);
@@ -162,7 +162,7 @@ class ChatServiceStreamTest {
 
     @Test
     void failedChatDoesNotPersistTurns() {
-        LlmClient client = mock(LlmClient.class);
+        ChatModelClient client = mock(ChatModelClient.class);
         when(client.complete(anyList(), anyList())).thenThrow(new dev.kualu.llm.LlmException("boom", 500, "err"));
 
         InMemorySessionStore store = new InMemorySessionStore();
@@ -183,7 +183,7 @@ class ChatServiceStreamTest {
 
     @Test
     void partialReplyIsKeptWhenSendFailsMidStream() {
-        LlmClient client = mock(LlmClient.class);
+        ChatModelClient client = mock(ChatModelClient.class);
         when(client.completeStream(anyList(), anyList(), any())).thenAnswer(invocation -> {
             @SuppressWarnings("unchecked")
             var onDelta = (java.util.function.Consumer<String>) invocation.getArgument(2);
@@ -220,7 +220,7 @@ class ChatServiceStreamTest {
         assertEquals("Hello", persisted.memory().messages().get(1).content());
     }
 
-    private static LlmSettingsService llmSettings(LlmClient client) {
+    private static LlmSettingsService llmSettings(ChatModelClient client) {
         LlmSettingsService settings = mock(LlmSettingsService.class);
         when(settings.clientFor(any(), any(), any())).thenReturn(client);
         when(settings.isConfigured()).thenReturn(true);

@@ -1,6 +1,6 @@
 package dev.kualu.web;
 
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.web.moderation.ModerationEventStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,7 +59,7 @@ class ModerationFlagModeIntegrationTest {
     private dev.kualu.web.llm.LlmSettingsService llmSettings;
 
     @MockitoBean
-    private LlmClient llmClient;
+    private ChatModelClient llmClient;
 
     @BeforeEach
     void wireLlm() {

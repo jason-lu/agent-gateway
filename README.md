@@ -38,7 +38,6 @@ Every user picks a concrete model in the chat window (`GET /api/v1/llm/models` l
 | Base URL | `LLM_BASE_URL` | `BASE_URL` | `llm.base-url` |
 | API key | `LLM_API_KEY` | `API_KEY` | `llm.api-key` |
 | Model | `LLM_MODEL` | `MODEL` | `llm.model` |
-| LLM runtime | `AGENT_RUNTIME` | — | `llm.runtime` (default `agentscope`; `legacy` = in-house client, rollback only until it is removed). Chat turns, the summariser and LLM moderation follow it |
 | JWT secret | `AGENT_JWT_SECRET` | — | `agent.security.jwt-secret` (min 32 chars, required to start web) |
 | JWT TTL | `AGENT_JWT_TTL` | — | `agent.security.jwt-ttl` (default `2h`, access-token lifetime) |
 | Idle timeout | `AGENT_REFRESH_IDLE_TIMEOUT` | — | `agent.security.refresh-idle-timeout` (default `24h`) |
@@ -63,7 +62,6 @@ Every user picks a concrete model in the chat window (`GET /api/v1/llm/models` l
 | MCP config file | `AGENT_MCP_CONFIG` | — | `agent.tools.mcp.config` (default `./mcp.json`) |
 | MCP call timeout | `AGENT_MCP_TIMEOUT` | — | `agent.tools.mcp.default-timeout-seconds` (default `60`) |
 | MCP output limit | `AGENT_MCP_OUTPUT_LIMIT` | — | `agent.tools.mcp.output-limit` (default `3000`) |
-| MCP client stack | `AGENT_MCP_RUNTIME` | — | `agent.tools.mcp.runtime` (default `agentscope` = MCP Java SDK; `legacy` = in-house, rollback only) |
 | MCP tool refresh | `AGENT_MCP_REFRESH` | — | `agent.tools.mcp.refresh-seconds` (default `300`, `0` disables) |
 | Web search tool | `AGENT_WEBSEARCH_ENABLED` | — | `agent.tools.websearch.enabled` (default `true`; registered only when an API key is present) |
 | Web search API key | `TAVILY_API_KEY` | — | `agent.tools.websearch.api-key` (no default — get one at tavily.com) |
@@ -433,72 +431,44 @@ Local development is unchanged: `npm run dev` on :5173 (its dev proxy forwards
 
 ### LLM client
 
+The model client is `AgentScopeChatClient` in `llm-agentscope` (AgentScope's
+OpenAI-compatible model underneath), used through the `ChatModelClient` interface
+from `llm-core`. Build it with `ChatModelClientFactory`, which owns the shared HTTP
+transport, and close the factory on shutdown:
+
 ```java
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.agentscope.ChatModelClientFactory;
+import dev.kualu.llm.client.ChatModelClient;
+import dev.kualu.llm.client.ImageSource;
+import dev.kualu.llm.client.LlmConfig;
 
-LlmClient client = LlmClient.fromEnvironment();
+LlmConfig config = LlmConfig.fromEnvironment();   // or new LlmConfig(baseUrl, apiKey, model)
+try (var clients = new ChatModelClientFactory(ImageSource.passThrough(), config.idleTimeout())) {
+    ChatModelClient client = clients.create(config);
 
-// Full reply
-String reply = client.chat("Hello");
+    // One round, full reply (no tools)
+    AssistantTurn turn = client.complete(List.of(ChatMessage.user("Hello")), List.of());
 
-// Streaming — print deltas as they arrive
-client.chatStream("Tell me a story", delta -> System.out.print(delta));
-
-// Streaming — Stream<String> of deltas (close when done)
-try (var deltas = client.chatStream("Tell me a story")) {
-    deltas.forEach(System.out::print);
+    // One streamed round: deltas as they arrive, full turn returned
+    client.completeStream(List.of(ChatMessage.user("Tell me a story")), List.of(), System.out::print);
 }
 ```
 
-Multi-turn memory — send the full conversation so the model sees prior context:
+For tool use and multi-turn memory, run the client under `ToolLoop`, which drives the
+rounds and commits the turn to a `ConversationMemory`:
 
 ```java
-import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.memory.ConversationMemory;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.tools.ToolLoop;
 
-LlmClient client = LlmClient.fromEnvironment();
-ConversationMemory memory = new ConversationMemory()
-        .addSystem("You are a terse assistant.");
-
-String user = "My name is Ada.";
-String reply = client.chat(memory.withUser(user));
-memory.addUser(user).addAssistant(reply);
-
-// Next turn includes the earlier exchange
-String followUp = "What is my name?";
-String reply2 = client.chat(memory.withUser(followUp));
-memory.addUser(followUp).addAssistant(reply2);
+ConversationMemory memory = new ConversationMemory().addSystem("You are a terse assistant.");
+ToolLoop loop = new ToolLoop(client, List.of(/* AgentTool instances */));
+String reply = loop.run(memory, "My name is Ada.");
+String followUp = loop.run(memory, "What is my name?");   // sees the earlier exchange
 ```
 
-Or pass messages directly:
-
-```java
-String reply = client.chat(List.of(
-        ChatMessage.system("be brief"),
-        ChatMessage.user("Hi"),
-        ChatMessage.assistant("Hello"),
-        ChatMessage.user("Bye")));
-```
-
-User turns may carry images (URLs or `data:` URIs) for vision models — the
-client serializes them as multimodal `image_url` content parts:
-
-```java
-String reply = client.chat(List.of(
-        ChatMessage.user("What is in this picture?",
-                List.of("data:image/png;base64,iVBORw0KGgo..."))));
-```
-
-Tool results use `role: "tool"` and carry the matching `tool_call_id`:
-
-```java
-memory.addUser("run ls");
-memory.addTool("file1\nfile2", "call_abc");
-// or: ChatMessage.tool("file1\nfile2", "call_abc")
-```
-
-`ConversationMemory.withUser(...)` builds the request payload without mutating history; call `addUser` / `addAssistant` only after a successful reply so failed turns are not remembered.
+User turns may carry images (URLs or `data:` URIs) for vision models, as multimodal
+`image_url` content parts: `ChatMessage.user("What is in this picture?", List.of("data:image/png;base64,..."))`.
 
 To keep the payload bounded over a long session, wrap the memory with `MemoryCompressor` (see [Memory compression](#memory-compression)):
 
@@ -506,17 +476,12 @@ To keep the payload bounded over a long session, wrap the memory with `MemoryCom
 import dev.kualu.llm.memory.MemoryCompressor;
 
 MemoryCompressor compressor = new MemoryCompressor(client, 32000, 4096, null, 4000);
-// before each request:
+// before each turn:
 compressor.maybeCompress(memory, "session=abc");
-List<ChatMessage> payload = memory.withUser(user);
 ```
 
-Explicit config:
-
-```java
-var config = new LlmConfig("https://api.openai.com/v1", "sk-...", "gpt-4o-mini");
-LlmClient client = new LlmClient(config);
-```
+`ModelCatalog.list(http, baseUrl, apiKey)` returns the model IDs an OpenAI-compatible
+upstream offers (`GET /models`).
 
 Errors are thrown as `LlmException` (status code + response body available via `statusCode()` / `responseBody()`).
 
@@ -558,7 +523,7 @@ module your.app {
 ./gradlew test
 ```
 
-Covers HTTP client, LLM config/`chat`/`chatStream` (including multi-turn message lists, multimodal image content, SSE, and error paths), the function-calling protocol (`tools`, `tool_calls` parsing and streaming), the tool-call loop and the cross-platform exec tool (exit codes, timeout kill, output truncation, working directory), conversation memory, memory compression (layout, incremental summary, cut-point safety, failure handling), console commands, session store isolation, JWT login/security, and REST session/message APIs.
+Covers HTTP client, LLM config, the `ChatModelClient` contract on the AgentScope client (`ChatModelClientContractTest`: multimodal image content, SSE, the function-calling protocol, usage, stalls, cancellation and error paths), the model listing, the tool-call loop and the cross-platform exec tool (exit codes, timeout kill, output truncation, working directory), conversation memory, memory compression (layout, incremental summary, cut-point safety, failure handling), console commands, session store isolation, JWT login/security, and REST session/message APIs.
 
 Persistence is covered by integration tests that run a real PostgreSQL via
 [io.zonky.test:embedded-postgres](https://github.com/zonkyio/embedded-postgres) — no Docker required.

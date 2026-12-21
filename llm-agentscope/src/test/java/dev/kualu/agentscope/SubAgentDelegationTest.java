@@ -14,7 +14,6 @@ import dev.kualu.llm.agents.MultiAgentLimits;
 import dev.kualu.llm.agents.SubAgentDefinition;
 import dev.kualu.llm.agents.SubAgentRegistry;
 import dev.kualu.llm.client.ChatModelClient;
-import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.metrics.TurnTimings;
@@ -326,14 +325,12 @@ class SubAgentDelegationTest {
     }
 
     @Test
-    void coderNotOfferedWithoutExecOrOnTheLegacyRuntime() {
+    void coderNotOfferedWithoutExecOrAModel() {
         SubAgentDelegation delegation = delegation(MultiAgentLimits.DEFAULTS);
         AgentScopeChatClient client = client();
 
         assertTrue(delegation.toolsFor(List.of(new FakeTool("web_search")), def -> client, t -> t).isEmpty());
 
-        ChatModelClient legacy = new LlmClient(new LlmConfig(baseUrl, "k", "m", Duration.ofSeconds(5)));
-        assertTrue(delegation.toolsFor(List.of(new FakeTool("exec")), def -> legacy, t -> t).isEmpty());
         assertTrue(delegation.toolsFor(List.of(new FakeTool("exec")), def -> null, t -> t).isEmpty());
 
         SubAgentDelegation off = new SubAgentDelegation(SubAgentRegistry.empty(), MultiAgentLimits.DEFAULTS);

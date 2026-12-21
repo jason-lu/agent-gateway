@@ -1,6 +1,5 @@
 package dev.kualu.web.config;
 
-import dev.kualu.agentscope.LlmRuntime;
 import dev.kualu.agentscope.mcp.SdkMcpSessionFactory;
 import dev.kualu.mcp.McpSessionFactory;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -21,8 +20,7 @@ public record McpProperties(
         @DefaultValue("60") long defaultTimeoutSeconds,
         @DefaultValue("3000") int outputLimit,
         @DefaultValue("300") long refreshSeconds,
-        List<Server> servers,
-        @DefaultValue("agentscope") String runtime) {
+        List<Server> servers) {
 
     public McpProperties {
         if (enabled) {
@@ -37,13 +35,11 @@ public record McpProperties(
             }
         }
         servers = servers == null ? List.of() : servers;
-        // Fail at startup, not at the first connect, on a typo (spec S2.10, P2.2).
-        LlmRuntime.parse(runtime);
     }
 
-    /** Opens MCP connections with the stack chosen by {@code runtime} ({@code AGENT_MCP_RUNTIME}). */
+    /** Opens MCP connections on the MCP Java SDK stack (spec S2.10). */
     public McpSessionFactory sessionFactory() {
-        return SdkMcpSessionFactory.forRuntime(LlmRuntime.parse(runtime));
+        return new SdkMcpSessionFactory();
     }
 
     /** One inline server entry; fields mirror the {@code mcp.json} shapes. */

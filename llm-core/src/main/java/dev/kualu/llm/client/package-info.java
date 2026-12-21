@@ -1,5 +1,5 @@
 /**
- * LLM client: request/response handling, SSE streaming, and connection settings.
- * Wire-parsing helpers stay package-private to this package.
+ * The model-client seam ({@link dev.kualu.llm.client.ChatModelClient}), connection
+ * settings, error messages and the {@code GET /models} listing.
  */
 package dev.kualu.llm.client;

@@ -1,6 +1,6 @@
 package dev.kualu.web.chat;
 
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.web.llm.LlmSettingsService;
 import dev.kualu.web.metrics.TurnMetrics;
 import dev.kualu.web.session.InMemorySessionStore;
@@ -38,7 +38,7 @@ class ChatServiceConcurrencyTest {
 
     @Test
     void parallelChatsOnOneSessionDoNotCorruptHistory() throws Exception {
-        LlmClient client = mock(LlmClient.class);
+        ChatModelClient client = mock(ChatModelClient.class);
         when(client.complete(anyList(), anyList())).thenAnswer(invocation -> {
             Thread.sleep(5);
             return new dev.kualu.llm.AssistantTurn("ok", List.of());
@@ -85,7 +85,7 @@ class ChatServiceConcurrencyTest {
         assertTrue(store.find("ada", session.id()).isEmpty());
     }
 
-    private static LlmSettingsService llmSettings(LlmClient client) {
+    private static LlmSettingsService llmSettings(ChatModelClient client) {
         LlmSettingsService settings = mock(LlmSettingsService.class);
         when(settings.clientFor(any(), any(), any())).thenReturn(client);
         when(settings.isConfigured()).thenReturn(true);

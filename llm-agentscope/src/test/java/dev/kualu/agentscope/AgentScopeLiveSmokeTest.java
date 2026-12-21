@@ -3,7 +3,6 @@ package dev.kualu.agentscope;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.client.ChatModelClient;
-import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.tools.ToolLoop;
@@ -21,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Live smoke against the provider in {@code agent/.env}: one streamed, tool-using turn
- * through {@link ToolLoop}, run on the in-house client and on the AgentScope client.
+ * through {@link ToolLoop} on the AgentScope client.
  *
  * <p>Sends real requests (a few hundred tokens). Never runs unless {@code LIVE_LLM=1}.
  */
@@ -32,15 +31,14 @@ class AgentScopeLiveSmokeTest {
             "Call the lookup_code tool with key \"alpha\", then reply with exactly the code it returns and nothing else.";
 
     @Test
-    void sameToolTurnOnBothClients() {
+    void toolTurnOnTheAgentScopeClient() {
         LlmConfig config = LlmConfig.fromEnvironment(Path.of("../.env"));
         System.out.printf("live smoke: model=%s host=%s%n", config.model(),
                 java.net.URI.create(config.baseUrl()).getHost());
 
-        Result legacy = runTurn("legacy", new LlmClient(config));
         Result agentscope = runTurn("agentscope", new AgentScopeChatClient(config));
 
-        for (Result r : List.of(legacy, agentscope)) {
+        for (Result r : List.of(agentscope)) {
             assertEquals(1, r.toolCalls, r.name + ": tool executed once");
             assertTrue(r.reply.contains("ZX-4417"), r.name + ": reply carries the tool output: " + r.reply);
             assertTrue(r.deltas > 0, r.name + ": streamed deltas");

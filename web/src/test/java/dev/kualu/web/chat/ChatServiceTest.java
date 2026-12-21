@@ -4,7 +4,7 @@ import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.ToolCall;
 import dev.kualu.llm.ToolSpec;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.memory.MemoryCompressor;
@@ -34,7 +34,7 @@ class ChatServiceTest {
      * memory summariser and answers {@code SUMMARY-TEXT} (or {@code chatReply}
      * when set).
      */
-    static final class RecordingLlm extends LlmClient {
+    static final class RecordingLlm extends StubChatModel {
         final List<List<ChatMessage>> replyPayloads = new ArrayList<>();
         RuntimeException summarizeFailure;
         String chatReply = "SUMMARY-TEXT";
@@ -43,7 +43,6 @@ class ChatServiceTest {
             super(new LlmConfig("http://localhost", "key", "model"));
         }
 
-        @Override
         public String chat(List<ChatMessage> messages, Integer maxTokens) {
             if (summarizeFailure != null) {
                 throw summarizeFailure;
@@ -175,7 +174,7 @@ class ChatServiceTest {
                 new InMemorySessionStore(), emptyLlmSettings(), emptyCompressorProvider(), List.of(), emptyMcpProvider(), emptyUserMcpProvider(), testMetrics(), disabledModeration(), Runnable::run);
         ChatService configured = new ChatService(
                 new InMemorySessionStore(),
-                llmSettings(new LlmClient(new LlmConfig("http://x", "k", "m"))),
+                llmSettings(new StubChatModel(new LlmConfig("http://x", "k", "m"))),
                 emptyCompressorProvider(),
                 List.of(), emptyMcpProvider(), emptyUserMcpProvider(), testMetrics(), disabledModeration(), Runnable::run);
 
@@ -344,7 +343,7 @@ class ChatServiceTest {
         return mock(ObjectProvider.class);
     }
 
-    private static LlmSettingsService llmSettings(LlmClient client) {
+    private static LlmSettingsService llmSettings(ChatModelClient client) {
         LlmSettingsService settings = mock(LlmSettingsService.class);
         when(settings.clientFor(any(), any(), any())).thenReturn(client);
         when(settings.isConfigured()).thenReturn(client != null);

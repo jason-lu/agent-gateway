@@ -2,7 +2,6 @@ package dev.kualu.web.llm;
 
 import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
-import dev.kualu.llm.client.LlmClient;
 import dev.kualu.web.chat.LlmNotConfiguredException;
 import dev.kualu.web.chat.UpstreamLlmException;
 import dev.kualu.web.config.LlmProperties;
@@ -273,42 +272,27 @@ class LlmSettingsServiceTest {
     }
 
     @Test
-    void chatClientsFollowTheConfiguredRuntime() {
-        LlmSettingsService legacy = service();
-        legacy.create("openai", "https://a.example.com/v1", "k1", List.of("m1"), "m1");
-        assertInstanceOf(LlmClient.class, legacy.clientFor("ada", null, null));
-        assertInstanceOf(LlmClient.class, legacy.defaultClient());
-        assertInstanceOf(LlmClient.class, legacy.clientForModel(null, "m1"));
-
-        LlmSettingsService agentscope = service("AgentScope"); // case-insensitive
+    void chatClientsAreAgentScopeClientsForTheResolvedConnection() {
+        LlmSettingsService service = service();
         try {
-            ChatModelClient client = agentscope.clientFor("ada", null, null);
+            service.create("openai", "https://a.example.com/v1", "k1", List.of("m1"), "m1");
+            ChatModelClient client = service.clientFor("ada", null, null);
             assertInstanceOf(dev.kualu.agentscope.AgentScopeChatClient.class, client);
             assertEquals("m1", client.config().model());
             assertEquals("https://a.example.com/v1", client.config().baseUrl());
             assertEquals(java.time.Duration.ofSeconds(90), client.config().idleTimeout());
-            // The summariser and moderation follow the runtime too (spec P3.2).
-            assertInstanceOf(dev.kualu.agentscope.AgentScopeChatClient.class, agentscope.defaultClient());
-            ChatModelClient summary = agentscope.clientForModel(null, "m1");
+            // The summariser and moderation use the same client type (spec P3.2).
+            assertInstanceOf(dev.kualu.agentscope.AgentScopeChatClient.class, service.defaultClient());
+            ChatModelClient summary = service.clientForModel(null, "m1");
             assertInstanceOf(dev.kualu.agentscope.AgentScopeChatClient.class, summary);
             assertEquals("m1", summary.config().model());
         } finally {
-            agentscope.close();
+            service.close();
         }
     }
 
-    @Test
-    void unknownRuntimeFailsAtStartup() {
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> service("langchain"));
-        assertTrue(ex.getMessage().contains("legacy, agentscope"), ex.getMessage());
-    }
-
     private LlmSettingsService service() {
-        return service("legacy");
-    }
-
-    private LlmSettingsService service(String runtime) {
-        return new LlmSettingsService(store, preferences, new LlmProperties(null, null, null, 90, runtime),
+        return new LlmSettingsService(store, preferences, new LlmProperties(null, null, null, 90),
                 ImageSource.passThrough());
     }
 

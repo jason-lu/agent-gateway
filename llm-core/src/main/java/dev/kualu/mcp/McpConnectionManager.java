@@ -28,7 +28,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Function;
 
 /**
  * Connects the configured MCP servers and exposes their tools as {@link AgentTool}s.
@@ -72,42 +71,15 @@ public final class McpConnectionManager implements AutoCloseable {
     /** Counts down once per configured server's first connection attempt. */
     private final CountDownLatch initialConnects;
 
-    public McpConnectionManager(List<McpServerConfig> servers) {
+    public McpConnectionManager(List<McpServerConfig> servers, McpSessionFactory sessionFactory) {
         this(servers, DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_CALL_TIMEOUT, DEFAULT_OUTPUT_LIMIT,
-                DEFAULT_REFRESH_INTERVAL, null, McpSessionFactory.legacy());
-    }
-
-    public McpConnectionManager(
-            List<McpServerConfig> servers,
-            Duration handshakeTimeout,
-            Duration defaultCallTimeout,
-            int outputLimit,
-            Duration refreshInterval) {
-        this(servers, handshakeTimeout, defaultCallTimeout, outputLimit, refreshInterval, null,
-                McpSessionFactory.legacy());
-    }
-
-    /**
-     * @param transportFactory builds the transport per server; {@code null} selects
-     *                         stdio/http from the config (tests inject fakes)
-     * @param tokenStore       OAuth token persistence; {@code null} uses the file store
-     */
-    public McpConnectionManager(
-            List<McpServerConfig> servers,
-            Duration handshakeTimeout,
-            Duration defaultCallTimeout,
-            int outputLimit,
-            Duration refreshInterval,
-            Function<McpServerConfig, McpTransport> transportFactory,
-            McpTokenStore tokenStore) {
-        this(servers, handshakeTimeout, defaultCallTimeout, outputLimit, refreshInterval, tokenStore,
-                McpSessionFactory.legacy(transportFactory));
+                DEFAULT_REFRESH_INTERVAL, null, sessionFactory);
     }
 
     /**
      * @param tokenStore     OAuth token persistence; {@code null} uses the file store
-     * @param sessionFactory opens each server's connection: the in-house stack
-     *                       ({@link McpSessionFactory#legacy()}) or the MCP SDK one
+     * @param sessionFactory opens each server's connection (the MCP SDK stack in
+     *                       {@code llm-agentscope}; tests pass fakes)
      */
     public McpConnectionManager(
             List<McpServerConfig> servers,

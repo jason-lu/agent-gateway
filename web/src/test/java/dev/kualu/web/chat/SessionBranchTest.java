@@ -2,7 +2,7 @@ package dev.kualu.web.chat;
 
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.ToolCall;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.web.llm.LlmSettingsService;
 import dev.kualu.web.metrics.TurnMetrics;
@@ -202,7 +202,7 @@ class SessionBranchTest {
 
     private static LlmSettingsService emptyLlmSettings() {
         LlmSettingsService settings = mock(LlmSettingsService.class);
-        when(settings.clientFor(any(), any(), any())).thenReturn((LlmClient) null);
+        when(settings.clientFor(any(), any(), any())).thenReturn((ChatModelClient) null);
         when(settings.isConfigured()).thenReturn(false);
         return settings;
     }

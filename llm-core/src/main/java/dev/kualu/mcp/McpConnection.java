@@ -7,8 +7,7 @@ import java.util.List;
 
 /**
  * An initialized connection to one MCP server, as {@link McpConnectionManager} uses it.
- * Implemented by the in-house {@link McpSession} and by the MCP Java SDK adapter in
- * {@code llm-agentscope} (spec S2.10, P2.2).
+ * Implemented by the MCP Java SDK adapter in {@code llm-agentscope} (spec S2.10, P2.2).
  */
 public interface McpConnection extends AutoCloseable {
 

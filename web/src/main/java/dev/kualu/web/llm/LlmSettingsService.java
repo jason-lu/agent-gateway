@@ -1,20 +1,17 @@
 package dev.kualu.web.llm;
 
 import dev.kualu.agentscope.ChatModelClientFactory;
-import dev.kualu.agentscope.LlmRuntime;
 import dev.kualu.http.HttpClient;
 import dev.kualu.http.HttpClientException;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
-import dev.kualu.llm.client.LlmClient;
 import dev.kualu.llm.client.LlmConfig;
+import dev.kualu.llm.client.ModelCatalog;
 import dev.kualu.web.chat.LlmNotConfiguredException;
 import dev.kualu.web.chat.UpstreamLlmException;
 import dev.kualu.web.config.LlmProperties;
 import jakarta.annotation.PreDestroy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -40,16 +37,14 @@ import java.util.UUID;
 @Service
 public class LlmSettingsService {
 
-    private static final Logger log = LoggerFactory.getLogger(LlmSettingsService.class);
-
     private final LlmProviderStore store;
     private final UserLlmPreferenceStore preferences;
     private final LlmProperties env;
 
-    /** Shared across every upstream: one pool, whichever provider a turn picks. */
+    /** Model listings ({@code GET /models}) for the admin form. */
     private final HttpClient http = new HttpClient();
 
-    /** Every LLM client per {@code llm.runtime}; owns the shared AgentScope transport. */
+    /** Every LLM client; owns the shared AgentScope transport. */
     private final ChatModelClientFactory chatClients;
 
     public LlmSettingsService(
@@ -60,10 +55,7 @@ public class LlmSettingsService {
         this.store = store;
         this.preferences = preferences;
         this.env = env;
-        // Fails startup on an unknown AGENT_RUNTIME instead of on the first turn.
-        LlmRuntime runtime = LlmRuntime.parse(env.runtime());
-        this.chatClients = new ChatModelClientFactory(runtime, http, imageSource, idleTimeout());
-        log.info("LLM chat runtime: {}", runtime.id());
+        this.chatClients = new ChatModelClientFactory(imageSource, idleTimeout());
     }
 
     /** Releases the shared AgentScope transport, if one was ever built. */
@@ -133,7 +125,7 @@ public class LlmSettingsService {
             throw new LlmNotConfiguredException("LLM is not configured: set the base URL and API key first");
         }
         try {
-            return LlmClient.listModels(http, baseUrl.trim(), apiKey.trim());
+            return ModelCatalog.list(http, baseUrl.trim(), apiKey.trim());
         } catch (LlmException | HttpClientException ex) {
             throw new UpstreamLlmException(ex.getMessage(), ex);
         }

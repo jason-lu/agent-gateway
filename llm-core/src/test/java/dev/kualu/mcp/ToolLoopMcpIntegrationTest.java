@@ -1,12 +1,11 @@
 package dev.kualu.mcp;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.ToolCall;
 import dev.kualu.llm.ToolSpec;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
+import dev.kualu.llm.StubChatModel;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.tools.ToolLoop;
@@ -26,55 +25,14 @@ class ToolLoopMcpIntegrationTest {
 
     @Test
     void modelCallsMcpToolAndReceivesTheRemoteResult() {
-        FakeMcpTransport transport = new FakeMcpTransport();
-        transport.responder = message -> {
-            if (!message.has("id")) {
-                return null;
-            }
-            String method = message.get("method").getAsString();
-            JsonObject result = new JsonObject();
-            switch (method) {
-                case "initialize" -> {
-                    result.addProperty("protocolVersion", "2025-06-18");
-                    result.add("capabilities", new JsonObject());
-                    JsonObject info = new JsonObject();
-                    info.addProperty("name", "e2e-server");
-                    result.add("serverInfo", info);
-                }
-                case "tools/list" -> {
-                    JsonArray tools = new JsonArray();
-                    JsonObject tool = new JsonObject();
-                    tool.addProperty("name", "echo");
-                    tool.addProperty("description", "Echoes text");
-                    tool.add("inputSchema", new JsonObject());
-                    tools.add(tool);
-                    result.add("tools", tools);
-                }
-                case "tools/call" -> {
-                    String text = message.getAsJsonObject("params")
-                            .getAsJsonObject("arguments").get("text").getAsString();
-                    JsonArray content = new JsonArray();
-                    JsonObject block = new JsonObject();
-                    block.addProperty("type", "text");
-                    block.addProperty("text", "remote says: " + text);
-                    content.add(block);
-                    result.add("content", content);
-                }
-                default -> {
-                    // empty result
-                }
-            }
-            JsonObject response = new JsonObject();
-            response.addProperty("jsonrpc", "2.0");
-            response.addProperty("id", message.get("id").getAsLong());
-            response.add("result", result);
-            return response;
-        };
+        FakeMcpConnection connection = new FakeMcpConnection("e2e-server", () -> List.of("echo"));
+        connection.onCall = (name, arguments) ->
+                FakeMcpConnection.text("remote says: " + arguments.get("text").getAsString());
 
         try (McpConnectionManager manager = new McpConnectionManager(
                 List.of(McpServerConfig.stdio("demo", List.of("cmd"), null)),
                 Duration.ofSeconds(2), Duration.ofSeconds(2), 1000, Duration.ZERO,
-                config -> transport, new dev.kualu.mcp.auth.InMemoryTokenStore())) {
+                new dev.kualu.mcp.auth.InMemoryTokenStore(), (server, auth, timeout) -> connection)) {
             manager.start();
             assertEquals(List.of("mcp_demo_echo"), manager.tools().stream().map(t -> t.name()).toList());
 
@@ -97,7 +55,7 @@ class ToolLoopMcpIntegrationTest {
     }
 
     /** Scripted model: each request consumes the next canned turn. */
-    private static final class ScriptedLlm extends LlmClient {
+    private static final class ScriptedLlm extends StubChatModel {
 
         final Deque<AssistantTurn> script = new ArrayDeque<>();
         final List<List<ChatMessage>> requests = new ArrayList<>();
@@ -116,7 +74,6 @@ class ToolLoopMcpIntegrationTest {
             return script.removeFirst();
         }
 
-        @Override
         public String chat(List<ChatMessage> messages) {
             requests.add(List.copyOf(messages));
             return script.removeFirst().content();

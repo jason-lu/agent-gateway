@@ -63,8 +63,8 @@ import java.util.regex.Pattern;
  * attributed by {@code agentId}, and a transcript in the log only: INFO for start and
  * end, DEBUG for the task, every tool call and the result. Nothing is persisted.
  *
- * <p>Delegation needs the AgentScope runtime: under {@code legacy} no delegate
- * tools are offered.
+ * <p>A sub-agent is offered only when its model resolves to an
+ * {@link AgentScopeChatClient}.
  */
 public final class SubAgentDelegation {
 
@@ -136,7 +136,7 @@ public final class SubAgentDelegation {
         for (SubAgentRegistry.Offered offered : registry.offeredFor(sessionTools)) {
             ChatModelClient client = context.clients().apply(offered.definition());
             if (!(client instanceof AgentScopeChatClient agentScope)) {
-                log.debug("sub-agent {} not offered: needs the agentscope runtime and a configured model",
+                log.debug("sub-agent {} not offered: no configured model",
                         offered.definition().id());
                 continue;
             }

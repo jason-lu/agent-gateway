@@ -7,7 +7,7 @@ import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.ToolCall;
 import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.ChatModelClient;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.StubChatModel;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.metrics.TurnTimings;
 import org.junit.jupiter.api.Test;
@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class MemoryCompressorTest {
 
     /** Stub that records every summarisation call and returns canned text. */
-    static final class StubLlm extends LlmClient {
+    static final class StubLlm extends StubChatModel {
         final List<List<ChatMessage>> calls = new ArrayList<>();
         final List<String> userPayloads = new ArrayList<>();
         final List<Integer> maxTokensCalls = new ArrayList<>();
@@ -37,7 +37,6 @@ class MemoryCompressorTest {
             super(new LlmConfig("http://localhost", "key", "model"));
         }
 
-        @Override
         public String chat(List<ChatMessage> messages, Integer maxTokens) {
             calls.add(List.copyOf(messages));
             userPayloads.add(messages.get(messages.size() - 1).content());

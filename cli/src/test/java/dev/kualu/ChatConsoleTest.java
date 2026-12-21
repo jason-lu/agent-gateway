@@ -2,7 +2,7 @@ package dev.kualu;
 
 import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.ChatMessage;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.ToolSpec;
@@ -24,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ChatConsoleTest {
 
-    private static class FakeLlmClient extends LlmClient {
+    private static class FakeLlmClient extends StubChatModel {
         final List<List<ChatMessage>> chatCalls = new ArrayList<>();
         final List<List<ChatMessage>> streamCalls = new ArrayList<>();
 
@@ -275,7 +275,7 @@ class ChatConsoleTest {
     }
 
     /** Answers summarisation prompts with a fixed summary and turns with {@code ok}. */
-    private static final class CompressingLlm extends LlmClient {
+    private static final class CompressingLlm extends StubChatModel {
         final List<List<ChatMessage>> streamCalls = new ArrayList<>();
         final List<List<ChatMessage>> summarizeCalls = new ArrayList<>();
 
@@ -283,7 +283,6 @@ class ChatConsoleTest {
             super(new LlmConfig("http://test.local/v1", "key", "test-model"));
         }
 
-        @Override
         public String chat(List<ChatMessage> messages, Integer maxTokens) {
             summarizeCalls.add(messages);
             return "SUMMARY-TEXT";
@@ -309,7 +308,7 @@ class ChatConsoleTest {
         return runWith(client, input, streaming, null);
     }
 
-    private static String runWith(LlmClient client, String input, boolean streaming,
+    private static String runWith(ChatModelClient client, String input, boolean streaming,
                                   dev.kualu.llm.memory.MemoryCompressor compressor) {
         BufferedReader in = new BufferedReader(
                 new InputStreamReader(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),

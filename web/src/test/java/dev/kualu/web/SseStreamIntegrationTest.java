@@ -1,6 +1,6 @@
 package dev.kualu.web;
 
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -46,7 +46,7 @@ class SseStreamIntegrationTest {
     private dev.kualu.web.llm.LlmSettingsService llmSettings;
 
     @MockitoBean
-    private LlmClient llmClient;
+    private ChatModelClient llmClient;
 
     @BeforeEach
     void wireLlm() {

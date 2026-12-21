@@ -4,7 +4,7 @@ import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.ToolSpec;
-import dev.kualu.llm.client.LlmClient;
+import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.llm.metrics.TurnTimings;
@@ -30,7 +30,7 @@ import static org.mockito.Mockito.when;
 class TokenUsageRecordingTest {
 
     /** Tool-loop rounds answer with {@code turnUsage}; summarisation with {@code summaryUsage}. */
-    static class UsageLlm extends LlmClient {
+    static class UsageLlm extends StubChatModel {
         TokenUsage turnUsage = new TokenUsage(100, 20, 120, 0, 5);
         TokenUsage summaryUsage = new TokenUsage(50, 10, 60, 1, 7);
 
@@ -43,7 +43,6 @@ class TokenUsageRecordingTest {
             return new AssistantTurn("REPLY", List.of(), turnUsage);
         }
 
-        @Override
         public String chat(List<ChatMessage> messages, Integer maxTokens) {
             return "SUMMARY-TEXT";
         }
@@ -155,7 +154,7 @@ class TokenUsageRecordingTest {
         assertEquals(12, summaries.get(0).cachedTokens());
     }
 
-    private static Harness harness(InMemoryTokenUsageStore usage, LlmClient llm, MemoryCompressor compressor) {
+    private static Harness harness(InMemoryTokenUsageStore usage, ChatModelClient llm, MemoryCompressor compressor) {
         InMemorySessionStore sessions = new InMemorySessionStore();
         Session session = sessions.create("ada", "sys");
         ChatService service = new ChatService(
@@ -191,7 +190,7 @@ class TokenUsageRecordingTest {
         return provider;
     }
 
-    private static LlmSettingsService llmSettings(LlmClient client) {
+    private static LlmSettingsService llmSettings(ChatModelClient client) {
         LlmSettingsService settings = mock(LlmSettingsService.class);
         when(settings.clientFor(any(), any(), any())).thenReturn(client);
         when(settings.isConfigured()).thenReturn(client != null);

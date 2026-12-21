@@ -26,9 +26,6 @@ llm:
   model: ${LLM_MODEL:${MODEL:}}
   # Whole seconds a stream may stay silent before it is aborted (0 disables).
   idle-timeout-seconds: ${LLM_IDLE_TIMEOUT:90}
-  # Chat-turn backend: agentscope (default) or legacy (in-house client, rollback only
-  # until P5 deletes it). The summariser and LLM moderation follow it (spec P3.2).
-  runtime: ${AGENT_RUNTIME:agentscope}
 
 agent:
   metrics:
@@ -128,9 +125,6 @@ agent:
       default-timeout-seconds: ${AGENT_MCP_TIMEOUT:60}
       output-limit: ${AGENT_MCP_OUTPUT_LIMIT:3000}
       refresh-seconds: ${AGENT_MCP_REFRESH:300}
-      # MCP client stack: agentscope (MCP Java SDK, default, spec S2.10 / P2.2) | legacy (in-house).
-      # Independent of llm.runtime so each can be trialled and rolled back on its own.
-      runtime: ${AGENT_MCP_RUNTIME:agentscope}
       servers: []
   # Sub-agents the chat can delegate to (spec agentscope-migration S2.11). Tools are
   # an allowlist intersected with the user's own tools; an agent with none left is
@@ -193,14 +187,14 @@ management:
 logging:
   level:
     root: INFO
-    # AGENT_RUNTIME=agentscope noise (spec P1.4). The transport logs every failed
-    # upstream call at WARN with the full error body; the failure already reaches the
-    # user as an LlmException and the in-house client keeps raw bodies at DEBUG.
+    # AgentScope noise (spec P1.4). The transport logs every failed upstream call at
+    # WARN with the full error body; the failure already reaches the user as an
+    # LlmException.
     io.agentscope.core.model.transport.JdkHttpTransport: ERROR
     # Errors the transport reports after we cancelled a stream (client disconnect,
     # stall) are "dropped" and logged at ERROR; cancellation is handled on our side.
     reactor.core.publisher.Operators: "OFF"
-    # AGENT_MCP_RUNTIME=agentscope: the MCP SDK logs every handshake (with the full
+    # The MCP SDK logs every handshake (with the full
     # capability dump) at INFO; our session logs the connect, so keep only its WARNs.
     io.modelcontextprotocol: WARN
   # Rotated JSON-lines file for Aliyun SLS Logtail collection; console stays

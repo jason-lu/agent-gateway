@@ -9,7 +9,6 @@ import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.ToolCall;
 import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.ChatModelClient;
-import dev.kualu.llm.client.IdleWatchdog;
 import dev.kualu.llm.client.ImageSource;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.client.LlmErrorMessages;
@@ -48,16 +47,16 @@ import java.util.stream.Stream;
 /**
  * {@link ChatModelClient} backed by AgentScope's OpenAI-compatible chat model.
  *
- * <p>Drop-in for {@link dev.kualu.llm.client.LlmClient} underneath
- * {@link dev.kualu.llm.tools.ToolLoop}: same inputs, same {@link AssistantTurn}
- * output, same user-facing error texts. AgentScope owns the wire protocol (request
+ * <p>The model backend underneath {@link dev.kualu.llm.tools.ToolLoop}, the
+ * summariser and the moderator, with the user-facing error texts of
+ * {@link LlmErrorMessages}. AgentScope owns the wire protocol (request
  * formatting, SSE parsing, provider quirks); this class only maps types and keeps
  * our behavioural contract:
  * <ul>
  *   <li>URL = normalised API root + {@code /chat/completions} (AgentScope's default
  *       would insert {@code /v1} for roots without a version segment);</li>
  *   <li>no automatic retries (the bare model applies none; retry policy stays ours);</li>
- *   <li>stall → {@link IdleWatchdog#STALL_MESSAGE}, HTTP errors →
+ *   <li>stall → {@link LlmErrorMessages#STALL_MESSAGE}, HTTP errors →
  *       {@link LlmErrorMessages#forHttp};</li>
  *   <li>blocking API: the caller's thread waits for the stream, deltas are forwarded
  *       as they arrive, and an interrupted or failed caller cancels the upstream call.</li>
@@ -74,8 +73,8 @@ public final class AgentScopeChatClient implements ChatModelClient {
     /**
      * AgentScope 2.0.x invents an id from {@code currentTimeMillis()} when the upstream omits
      * one: {@code "streaming_<ms>"} in the stream parser, {@code "tool_call_<ms>"} in the
-     * non-stream parser and accumulator. Two such calls in one millisecond collide, so — like
-     * {@code LlmClient} — we treat them as missing.
+     * non-stream parser and accumulator. Two such calls in one millisecond collide, so we
+     * treat them as missing.
      */
     private static final java.util.regex.Pattern SYNTHETIC_ID =
             java.util.regex.Pattern.compile("(?:streaming|tool_call)_\\d{13}");
@@ -128,7 +127,7 @@ public final class AgentScopeChatClient implements ChatModelClient {
      */
     public static HttpTransport transport(Duration idleTimeout) {
         Duration idle = idleTimeout.isZero() || idleTimeout.isNegative() ? NO_IDLE_LIMIT : idleTimeout;
-        // Parity with IdleWatchdog: silence counts from the start of the stream, so the
+        // Silence counts from the start of the stream (as in the removed in-house client), so the
         // time-to-first-chunk budget is the idle timeout too (AgentScope default: 5 min).
         HttpTransportConfig config = HttpTransportConfig.builder()
                 .streamIdleTimeout(idle)
@@ -334,7 +333,7 @@ public final class AgentScopeChatClient implements ChatModelClient {
         }
         for (Throwable t = ex; t != null; t = t.getCause()) {
             if (t instanceof TimeoutException) {
-                return new LlmException(IdleWatchdog.STALL_MESSAGE, ex);
+                return new LlmException(LlmErrorMessages.STALL_MESSAGE, ex);
             }
             if (t instanceof OpenAIException http && http.getStatusCode() != null) {
                 String body = http.getResponseBody() == null ? "" : http.getResponseBody();
@@ -355,7 +354,7 @@ public final class AgentScopeChatClient implements ChatModelClient {
         }
     }
 
-    /** Same normalisation as {@code LlmClient}: strip trailing slashes and a trailing completions path. */
+    /** Strips trailing slashes and a trailing completions path (same rule as {@code ModelCatalog}). */
     static String apiRoot(String baseUrl) {
         String base = baseUrl.trim();
         while (base.endsWith("/")) {
