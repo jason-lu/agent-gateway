@@ -1,0 +1,251 @@
+---
+feature: react-agent-turn-loop
+status: proposed
+updated: 2026-12-23
+source: docs/react-agent-turn-loop
+---
+
+# ReActAgent Turn Loop, Tool Permission Prompts, and Removing `exec`
+
+Follow-up to [agentscope-migration.md](agentscope-migration.md). Invariant numbers B1–B14 refer to its S2.5. MCP details: [mcp-support.md](mcp-support.md).
+
+## [S1] Problem
+
+**Goals** (user, 2026-12-23):
+
+1. **Permission prompts.** The user approves or denies tool calls in the main chat. Today every tool the model picks runs immediately.
+2. **AgentScope owns the round limit.** On reaching it the user gets a wrap-up answer instead of an error.
+3. **No `ExecTool` to maintain.** Shell access moves to a sandboxed MCP server.
+
+**Today** there are two agent loops: our `ToolLoop` for the chat (web and CLI) and AgentScope's `ReActAgent` for sub-agents. This spec moves the chat to `ReActAgent`. `ConversationMemory`, `MemoryCompressor`, moderation and Postgres persistence stay ours (P3.1).
+
+**What this does not do:**
+
+- It does not reduce compression bugs: `MemoryCompressor` is untouched.
+- The loop itself does not get smaller. `ToolLoop` is 195 lines of code and its replacement is about the same (S2.9). The code reduction comes from removing `ExecTool`.
+- Goal 1 does not strictly need `ReActAgent`; `ToolLoop` could also wait for an answer before running a tool. The prompt UI, endpoint and storage (S2.5) are the same work either way. We use `ReActAgent` because goals 1 and 2 together make it the better base, and we end up with one loop.
+
+## [S2] Design
+
+### [S2.1] Shape
+
+A new `AgentScopeTurnRunner` in **`llm-agentscope`**, called with the same arguments as `ToolLoop.run` plus a `PermissionPrompter`. Web and CLI both depend on that module, so both switch and `ToolLoop` can be deleted.
+
+Each turn builds a fresh `ReActAgent` with no `AgentStateStore`. Our behaviour is attached at two seams: a `Model` decorator and the tool bridge.
+
+```
+ChatService / ChatConsole
+  └─ AgentScopeTurnRunner.run(memory, content, images, onDelta, onTool, prompter)
+       ├─ prefix = [tool policy][preamble][memory.context()]     fixed for the turn
+       ├─ ReActAgent (context = this turn's messages only, maxIters = 30)
+       │    ├─ TurnModel: prepends prefix, forwards deltas, records the turn
+       │    └─ BridgedTool × N: permission check, runs our tool, emits ToolEvents
+       ├─ while the agent stops with PERMISSION_ASKING:
+       │      ask the user → agent.call(confirm results)
+       └─ commit once: memory.replaceAll(history + user turn + recorded turns)
+```
+
+### [S2.2] Why a `Model` decorator
+
+| Option | Verdict |
+|---|---|
+| `Hook` / `PreReasoningEvent`, `ReActAgent.stream(...)` | **No.** Both are deprecated for removal since 2.0.0. (The migration spec's P0 findings suggest the hook; that advice is outdated.) |
+| `streamEvents(...)` for deltas | **No.** Events go into an unbounded buffer, so tools could start before a moderation BLOCK from `onDelta` is seen. |
+| `MiddlewareBase` | Supported. The fallback if R1 finds a problem. |
+| **`Model` decorator** | **Yes.** `onDelta` runs inside the model stream, so an exception stops the round before any tool runs, as today. |
+
+History cannot be passed to `call(...)`: `AgentBase.notifyPreCall` rejects `SYSTEM` messages in the input, and `memory.context()` contains the `【历史对话摘要】` system message. `TurnModel` prepends it instead, which also keeps `ConversationMemory` the only source of history.
+
+### [S2.3] Behaviour differences
+
+Read from the AgentScope 2.0.5 source and not yet run; R1 confirms them.
+
+| # | `ToolLoop` today | `ReActAgent` default | Decision |
+|---|---|---|---|
+| D1 | Tool calls in a round run one after another | In parallel, unless the tool is a `ToolBase` marked not concurrency-safe | `BridgedTool` sets `concurrencySafe(false)` |
+| D2 | No loop-level tool timeout | 5 minutes per tool call | Explicit config: one attempt, no cap. Tools keep their own timeouts |
+| D3 | Over 30 rounds: `LlmException` | One more LLM call writes a wrap-up answer | **Use AgentScope's** (S2.4) |
+| D4 | An empty final answer is returned as is | Adds a reminder and asks again | Accept. The round limit bounds it |
+| D5 | `error: unknown tool 'x'` | `Tool not found: x` | Accept the new wording |
+| D6 | Arguments go to the tool as sent | Checked against the JSON schema first | Accept. R1 checks that `LazyTools` stub schemas pass |
+| D7 | Partial text is kept on failure (B7) | Partial text is dropped on errors | `TurnModel` records it |
+| D8 | Duplicate tool name: first wins (B14) | Last wins | De-duplicate before registering |
+
+### [S2.4] Round limit (goal 2)
+
+`maxIters = 30`, and AgentScope's wrap-up replaces our error. This changes B6: a turn that hits the limit now succeeds. Three details need handling:
+
+- **Swallowed failures.** `handleSummaryError` turns *any* exception in the wrap-up call into reply text. That includes our `ModerationBlockedException` and a client disconnect. `TurnModel` therefore remembers an exception thrown by `onDelta`, and the runner rethrows it after the call.
+- **Failed wrap-up.** A result marked `SUMMARY_FAILED` becomes an `LlmException`. Otherwise the user would see AgentScope's English error text as the answer.
+- **The count restarts after each prompt.** Resuming calls `acting(0)`, so every answered prompt gives the turn a fresh 30 rounds. Accepted, because a person is approving each time. The 30-minute SSE timeout remains the outer bound.
+
+### [S2.5] Permission prompts (goal 1)
+
+**Which calls ask** (decided 2026-12-23): every MCP tool, except on servers an admin marked as trusted.
+
+| Tool | Default |
+|---|---|
+| MCP tool on a trusted shared server (e.g. office) | runs |
+| Any other MCP tool, including a user's own servers and the synthesised GitHub server | **asks** |
+| `web_search`, memory tools, `load_tool_schema` | runs |
+| `delegate_*` (sub-agents) | **asks** if the sub-agent has any tool that would ask |
+
+- **Trust belongs to the shared config entry, not the name.** Users can redefine a shared server under the same name (`toolsExcluding`). Their version must not inherit the trust.
+- **Sub-agents.** `SubAgentTool` has no handling for a permission stop, so calls inside a sub-agent can't prompt. The user approves the delegation instead, and the prompt shows the task text. Tools inside the sub-agent then run.
+
+**How it works in AgentScope.** `AgentToolBridge` becomes `BridgedTool extends ToolBase`. This is required: plain `AgentTool`s skip permission checks entirely. `checkPermissions` returns ASK or ALLOW from our own policy. The permission context stays empty, so AgentScope's rule engine is not used and "always allow" lives only in our database.
+
+**Flow.** The turn stays open while it waits; nothing half-finished is persisted.
+
+1. The agent stops with `PERMISSION_ASKING`. All calls from that round that need an answer are asked together.
+2. The runner calls `PermissionPrompter.ask(calls)`. Web sends an SSE event `permission` with `{requestId, calls: [{callId, tool, server, arguments}]}`.
+3. The user answers through `POST /api/v1/sessions/{id}/permissions/{requestId}` with `{decisions: [{callId, decision: once|always|deny, reason?}]}`. Only the session's owner may answer, and only once.
+4. The runner calls the agent again with `ConfirmResult`s. A denied call returns to the model as `Permission denied by user`, or the user's reason.
+
+| Situation | Result |
+|---|---|
+| No answer within 5 minutes (configurable) | Denied; the turn continues |
+| Client disconnects | The turn is cancelled. A heartbeat every 15 s during the wait detects this |
+| Non-streaming `POST /messages` | Can't ask, so denied |
+| CLI | Asks on the console: `y` / `n` / `always` |
+| Server restarts | The turn is lost, as with any restart mid-turn today |
+
+**Storage for "always allow":** a new table keyed by owner, server scope (shared or own), server and tool. Changing or deleting a user's own server clears its entries. Users can list and revoke entries in settings.
+
+**Session lock.** A turn holds `synchronized (session.memory())`, and `history()` takes the same lock. A prompt would block reloading that chat for up to 5 minutes. R3 adds a separate turn lock, so the memory lock is held only for short reads and commits. The answer endpoint must take neither.
+
+**Sub-agent budget.** The 300 s turn budget starts when the turn's tools are built, so waiting for an answer would use it up. The clock must start at the first delegation, or pause during prompts.
+
+**Single instance.** The answer must reach the JVM running the turn. The in-memory session locks already assume one instance.
+
+### [S2.6] Removing `ExecTool` (goal 3)
+
+**Why not AgentScope's `ShellCommandTool`:**
+
+- It can't set environment variables, so per-user credentials and CLI config folders are lost.
+- It has no output limit, and on timeout it kills only the shell, not its child processes.
+- It is not a `ToolBase`, so permission prompts skip it.
+- Its own documentation says it is not a sandbox.
+
+**Replacement (decided 2026-12-23):** a shell MCP server running in a sandbox. Which server is open (Q1). Requirements:
+
+| # | Requirement | Reason |
+|---|---|---|
+| E1 | Runs in its own container or VM, reached over HTTP | A stdio server is a child process on our host, which gives no isolation |
+| E2 | One isolated workspace per user, with identity from the connection and never from a tool argument | The model must not be able to pick another user's workspace |
+| E3 | Sees no gateway secrets, and can't reach Postgres or internal services | The model controls the commands |
+| E4 | Limits on time, output, CPU, memory and disk; kills the whole process tree | What `ExecTool` does today, plus resource limits |
+| E5 | Works with our MCP timeout (60 s) and output limit (3,000 characters), or both become configurable per server | `exec` allows 8,000 characters today |
+
+**Per-user connection.** Shared `mcp.json` servers use one connection for everyone, which breaks E2. Follow the existing GitHub pattern instead: `UserMcpRegistry` synthesises a per-owner server entry with a short-lived token that identifies the owner.
+
+**What changes with `exec` gone:**
+
+| | |
+|---|---|
+| Deleted | `ExecTool`, `ExecScopeResolver`, `ExecToolProperties`, `AGENT_EXEC_*`, and their tests |
+| Kept | The tool credential store and its settings page: GitHub MCP uses the stored token |
+| Lost unless the sandbox supports it | Stored credentials other than GitHub's, for `gcloud`, `aws` and similar (Q2) |
+| Changed | `coder`: allowlist and prompt move from `exec` to the new tool names; `exec` hints in the frontend, README and tool texts |
+| Needs a decision | Files in existing per-user workspaces (Q3) |
+| CLI | Loses shell access unless the user adds the server to their `mcp.json` |
+
+Old conversations that contain `exec` calls stay readable, because tool calls are stored as plain messages.
+
+### [S2.7] Recording and committing the turn (B7, B8, B9)
+
+`TurnModel` and `BridgedTool` write to one `TurnRecorder`: assistant text, tool calls (raw argument JSON), usage and tool results. Results that never reach our tool (denied, unknown tool, invalid arguments) are read from the next round's input. The turn is committed once with `memory.replaceAll(...)`, also after a failure. A run that produced nothing leaves the memory untouched.
+
+**New rule, B15:** every committed tool call has a result. A call that was cut off gets `error: tool call was cancelled`.
+
+B15 also fixes a gap in today's `ToolLoop`. It adds the assistant tool-call message to the turn *before* sending the `tool` start event. If the client has disconnected, that send throws and the turn is saved with an unanswered tool call. OpenAI-compatible providers generally reject such a request, so the session's next message may fail. The unanswered call was reproduced and fixed in R0; the provider's rejection was not tested.
+
+### [S2.8] Threading
+
+Deltas and tools run on Reactor threads while the SSE virtual thread waits.
+
+- **Timings:** `TurnTimings` is thread-bound, and pooled threads don't see it. Capture the collector at the start, as `UsageRecordingModel` does. Time spent waiting for the user is recorded separately, not as LLM or tool time.
+- **Lock:** a tool or callback that takes the session memory lock from a Reactor thread would deadlock. Audit `MemoryTools`, the moderation segment gate and `gateDelegated`.
+- **Cancellation:** a failed `onTool` must cancel the run explicitly, because the bridge turns tool exceptions into result text. No callback may arrive after `run` returns.
+
+### [S2.9] Size
+
+New-code figures are estimates.
+
+| Part | Removed | Added |
+|---|---|---|
+| Loop | `ToolLoop`: 195 lines of code | about 200–300 |
+| Permission prompts | none | about 300–500 backend, plus frontend dialog and settings list |
+| `exec` | 563 lines including comments (`ExecTool` 416, `ExecScopeResolver` 109, properties 38), plus 415 lines of tests | about 50–100 for the per-user server entry |
+
+The sandbox server is a new service to deploy, patch and monitor. That replaces code maintenance with operations work.
+
+`TOOL_POLICY` (used by `ChatService`) and `DEFAULT_MAX_ROUNDS` (used by `SubAgentDefinition`) move out of `ToolLoop` before it is deleted. `ChatModelClient` stays for the summariser and `LlmModerator`.
+
+### [S2.10] Rollout
+
+- `llm.turn-loop=tool-loop|react-agent` (env `AGENT_TURN_LOOP`), default `tool-loop`. Prompts exist only under `react-agent`.
+- `agent.tools.permissions.enabled` turns prompts off separately.
+- One week in production on `react-agent`, then flip the default, then delete `ToolLoop` and the switch.
+- `exec` is off in production from R0 on, so there is no shell and no `coder` there until X2. The code is deleted only after the sandbox has served `coder` in production for a week.
+
+## [S3] Out of Scope
+
+- Moving compression, history or persistence into AgentScope (rejected in P3.1).
+- Resuming a prompt after a restart or on another device. That needs persisted agent state.
+- Permission prompts inside sub-agents.
+- Rules on arguments, such as "allow `git status` but not `git push`".
+- Writing our own sandbox server.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| A tool runs although it was denied, or before the user answered | Contract test per row of the S2.5 tables. R3 does not merge without them |
+| A user's own server inherits a shared server's trust | Trust tied to the shared config entry; explicit test |
+| Users approve everything out of habit | Trust well-known servers so prompts stay rare; show arguments in the prompt |
+| One user reaches another's sandbox workspace | E2, tested with two accounts before rollout |
+| Deadlock or long blocking on the session lock | Audit in R1, separate turn lock in R3 |
+| An AgentScope upgrade changes loop or permission behaviour | D1–D8 and the prompt flow are each pinned by a test |
+
+## Tasks
+
+Each phase is its own branch and PR; frontend work is a separate PR in `frontend/`. Tests are the named classes only (CLAUDE.md rule 1).
+
+- [ ] **R0: fix today's code**
+  - [x] Unanswered tool call reproduced in `ToolLoopTest` (`onTool` throws on START, and on END) and fixed (B15). The same path also stored the round's text twice; fixed too.
+  - [x] `coder` sub-agent: two `exec` calls in one round did overlap (D1). Now sequential.
+  - [x] `exec` is switched off in production (`AGENT_EXEC_ENABLED=false`) until the sandbox is ready. This also hides `coder`.
+- [ ] **R1: spike, go/no-go.** Test-only code in `llm-agentscope` against the scripted upstream.
+  - [ ] Prefix, deltas and D1–D8 behave as described. A throwing `onDelta` stops the round before any tool runs, also in the wrap-up call.
+  - [ ] Ask, then resume on the same agent instance without a state store: approve, deny, and a mix in one round.
+  - [ ] Lock audit (S2.8).
+  - **No-go** if this needs reflection, a copied framework class or a deprecated API.
+- [ ] **R2: runner behind the switch,** web and CLI, no prompts yet. One contract test runs against both loops.
+- [ ] **R3: permission prompts.**
+  - [ ] Policy, trusted-server flag, "always allow" table, SSE event, answer endpoint, turn lock, budget clock, CLI prompt.
+  - [ ] Frontend: prompt in the chat, list and revoke in settings.
+- [ ] **R4: remove `ToolLoop`** after the trial.
+- [ ] **X1: choose the sandbox server** against E1–E5. Can run in parallel with R1–R4.
+- [ ] **X2: connect it:** per-owner server entry, `coder` moved over, isolation test with two accounts.
+- [ ] **X3: delete `ExecTool`** after the trial. X2 should not reach production before R3, so that main-chat shell calls ask first.
+
+## 待确认
+
+The leanings below are the user's as of 2026-12-23. They are **not final**; confirm before X1–X3.
+
+- **Q1 (X1):** Which sandbox server, and where does it run? Blocks X2 only. *Undecided.*
+- **Q2:** Should stored credentials other than GitHub's be passed into the sandbox? Anything passed in is readable by the commands the model runs. *Leaning: no.*
+- **Q3:** Move files from existing `exec` workspaces into the sandbox, or announce a date and delete them? *Leaning: move them.*
+
+## 已决事项
+
+- 2026-12-23: Production runs without `exec` until the sandbox is ready.
+- 2026-12-23: Go ahead with `ReActAgent` for the chat, for permission prompts and its round limit.
+- 2026-12-23: Remove `ExecTool`; shell access comes from a sandboxed MCP server.
+- 2026-12-23: Every MCP tool asks, except on trusted servers.
+
+## Journey log
+
+- 2026-12-23: First draft recommended stopping after R0, because the migration alone saves no code. An earlier outline used `PreReasoningEvent` and `stream(...)`, both deprecated for removal; replaced by a `Model` decorator.
+- 2026-12-23: The user set the goals in S1, so the spec was rewritten around them. Source reading found that `ShellCommandTool` skips permission checks, that the wrap-up call swallows exceptions (including moderation blocks), and that the round count restarts after each prompt. Nothing has been run yet.
