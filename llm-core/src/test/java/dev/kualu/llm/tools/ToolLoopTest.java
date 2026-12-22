@@ -369,6 +369,61 @@ class ToolLoopTest {
     }
 
     @Test
+    void failingStartEventLeavesNoToolCallUnanswered() {
+        // The SSE client is gone when the second call's start event is sent.
+        RecordingTool tool = new RecordingTool();
+        ScriptedLlm llm = new ScriptedLlm();
+        llm.replyWith("我先看看。",
+                new ToolCall("call_1", "exec", "{}"),
+                new ToolCall("call_2", "exec", "{}"),
+                new ToolCall("call_3", "exec", "{}"));
+        ConversationMemory memory = new ConversationMemory();
+
+        RuntimeException thrown = assertThrows(IllegalStateException.class,
+                () -> new ToolLoop(llm, List.of(tool)).run(memory, "go", List.of(), delta -> { }, event -> {
+                    if (event.phase() == ToolEvent.Phase.START && "call_2".equals(event.callId())) {
+                        throw new IllegalStateException("SSE send failed");
+                    }
+                }));
+
+        assertEquals("SSE send failed", thrown.getMessage());
+        assertEquals(1, tool.executions.size());
+        List<ChatMessage> messages = memory.messages();
+        assertEquals(List.of("user", "assistant", "tool", "tool", "tool"),
+                messages.stream().map(ChatMessage::role).toList());
+        assertEquals(List.of("call_1", "call_2", "call_3"),
+                messages.subList(2, 5).stream().map(ChatMessage::toolCallId).toList());
+        assertEquals("tool-output", messages.get(2).content());
+        assertEquals(ToolLoop.CANCELLED_RESULT, messages.get(3).content());
+        assertEquals(ToolLoop.CANCELLED_RESULT, messages.get(4).content());
+    }
+
+    @Test
+    void failingEndEventKeepsTheResultOfTheToolThatRan() {
+        RecordingTool tool = new RecordingTool();
+        ScriptedLlm llm = new ScriptedLlm();
+        llm.replyWith("",
+                new ToolCall("call_1", "exec", "{}"),
+                new ToolCall("call_2", "exec", "{}"));
+        ConversationMemory memory = new ConversationMemory();
+
+        assertThrows(IllegalStateException.class,
+                () -> new ToolLoop(llm, List.of(tool)).run(memory, "go", List.of(), delta -> { }, event -> {
+                    if (event.phase() == ToolEvent.Phase.END) {
+                        throw new IllegalStateException("SSE send failed");
+                    }
+                }));
+
+        List<ChatMessage> messages = memory.messages();
+        assertEquals(List.of("user", "assistant", "tool", "tool"),
+                messages.stream().map(ChatMessage::role).toList());
+        assertEquals("call_1", messages.get(2).toolCallId());
+        assertEquals("tool-output", messages.get(2).content());
+        assertEquals("call_2", messages.get(3).toolCallId());
+        assertEquals(ToolLoop.CANCELLED_RESULT, messages.get(3).content());
+    }
+
+    @Test
     void partialStreamTextIsKeptWhenTheCallFailsMidStream() {
         ScriptedLlm llm = new ScriptedLlm() {
             @Override
