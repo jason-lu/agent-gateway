@@ -19,6 +19,7 @@ import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.tool.ToolCallParam;
 import io.agentscope.core.tool.Toolkit;
+import io.agentscope.core.tool.ToolkitConfig;
 import io.agentscope.core.tool.subagent.SubAgentConfig;
 import io.agentscope.core.tool.subagent.SubAgentTool;
 import org.slf4j.Logger;
@@ -276,7 +277,9 @@ public final class SubAgentDelegation {
         }
 
         private ReActAgent newAgent(Run run) {
-            Toolkit toolkit = new Toolkit();
+            // One call at a time, like the orchestrator's ToolLoop: the calls of a round
+            // share the user's workspace, and AgentScope runs them in parallel by default.
+            Toolkit toolkit = new Toolkit(ToolkitConfig.builder().parallel(false).build());
             AgentToolBridge.Observer observer = event -> {
                 if (event.phase() == ToolEvent.Phase.END) {
                     log.debug("sub-agent tool call: agentId={} runId={} name={} error={} arguments={} result={}",

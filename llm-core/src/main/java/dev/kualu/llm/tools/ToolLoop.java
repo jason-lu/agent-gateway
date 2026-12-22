@@ -33,6 +33,8 @@ import java.util.function.Supplier;
  * tool-call turn with its tool results, and the final assistant text. On failure,
  * whatever actually happened is kept (the user turn, completed tool rounds, and any
  * partially streamed text); a run that produced nothing leaves the memory untouched.
+ * Every stored tool call has a result: calls the failure cut off get
+ * {@link #CANCELLED_RESULT}, because providers reject a history with unanswered calls.
  *
  * <p>The tool list may come from a {@link Supplier} and is snapshotted at the start
  * of every run, so dynamically discovered tools (e.g. MCP) can appear or disappear
@@ -44,6 +46,9 @@ public final class ToolLoop {
 
     /** Upper bound on model calls per run; each round may request and execute tools. */
     public static final int DEFAULT_MAX_ROUNDS = 30;
+
+    /** Result stored for a tool call the run was cut off before answering. */
+    static final String CANCELLED_RESULT = "error: tool call was cancelled";
 
     /** Name of the classpath resource holding the standing tool-use policy. */
     static final String TOOL_POLICY_RESOURCE = "tool-policy.txt";
@@ -211,6 +216,8 @@ public final class ToolLoop {
                         onDelta.accept(delta);
                     }
                 }, stream, toolSet);
+                // The round is complete: its text is in the turn, no longer a partial.
+                streamed.setLength(0);
                 TurnTimings.recordLlmRound((System.nanoTime() - askStart) / 1_000_000);
                 TurnTimings.recordTokenUsage(turn.usage());
                 reply.append(turn.content());
@@ -231,17 +238,19 @@ public final class ToolLoop {
                     }
                     ToolOutput output = executeTool(toolSet, call);
                     TurnTimings.recordTool(call.name(), (System.nanoTime() - toolStart) / 1_000_000);
-                    if (onTool != null) {
-                        onTool.accept(ToolEvent.end(call, output.text(), output.error()));
-                    }
+                    // Recorded before the event goes out: the tool has run, so its result
+                    // must survive a client that is already gone.
                     ChatMessage result = ChatMessage.tool(output.text(), call.id());
                     turns.add(result);
                     payload.add(result);
+                    if (onTool != null) {
+                        onTool.accept(ToolEvent.end(call, output.text(), output.error()));
+                    }
                 }
             }
-            streamed.setLength(0);
             throw new LlmException("tool-call loop exceeded " + maxRounds + " rounds");
         } catch (RuntimeException ex) {
+            answerCutOffCalls(turns);
             if (!streamed.isEmpty()) {
                 turns.add(ChatMessage.assistant(streamed.toString()));
             }
@@ -310,6 +319,23 @@ public final class ToolLoop {
         } catch (Exception ex) {
             String reason = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
             return new ToolOutput("error: tool '" + call.name() + "' failed: " + reason, true);
+        }
+    }
+
+    /** Gives every call of the last tool round that has no result yet a {@link #CANCELLED_RESULT}. */
+    private static void answerCutOffCalls(List<ChatMessage> turns) {
+        int round = turns.size() - 1;
+        while (round >= 0 && "tool".equals(turns.get(round).role())) {
+            round--;
+        }
+        if (round < 0 || turns.get(round).toolCalls() == null) {
+            return;
+        }
+        // Results are appended in call order, so the unanswered calls are the trailing ones.
+        List<ToolCall> calls = turns.get(round).toolCalls();
+        int answered = turns.size() - 1 - round;
+        for (ToolCall call : calls.subList(answered, calls.size())) {
+            turns.add(ChatMessage.tool(CANCELLED_RESULT, call.id()));
         }
     }
 

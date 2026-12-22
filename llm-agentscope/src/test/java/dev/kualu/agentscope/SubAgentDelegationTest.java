@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -134,11 +135,15 @@ class SubAgentDelegationTest {
     }
 
     private static String toolCall(String id, String name, String arguments) {
+        return toolCall(0, id, name, arguments);
+    }
+
+    private static String toolCall(int index, String id, String name, String arguments) {
         JsonObject function = new JsonObject();
         function.addProperty("name", name);
         function.addProperty("arguments", arguments);
         JsonObject call = new JsonObject();
-        call.addProperty("index", 0);
+        call.addProperty("index", index);
         call.addProperty("id", id);
         call.addProperty("type", "function");
         call.add("function", function);
@@ -283,6 +288,41 @@ class SubAgentDelegationTest {
             assertEquals(start.runId(), event.runId());
         }
         assertEquals("hello from exec", toolEvents.get(1).result());
+    }
+
+    @Test
+    void toolCallsOfOneRoundRunOneAfterAnother() {
+        // Two commands of one round share the user's workspace, so they must not overlap.
+        AtomicInteger running = new AtomicInteger();
+        AtomicInteger peak = new AtomicInteger();
+        List<String> order = new CopyOnWriteArrayList<>();
+        AgentTool exec = new AgentTool() {
+            @Override public String name() { return "exec"; }
+            @Override public String description() { return "runs exec"; }
+            @Override public String parametersJson() { return "{\"type\":\"object\"}"; }
+            @Override public String execute(String argumentsJson) {
+                peak.accumulateAndGet(running.incrementAndGet(), Math::max);
+                order.add(argumentsJson);
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+                running.decrementAndGet();
+                return "ok";
+            }
+        };
+        AgentScopeChatClient client = client();
+        AgentTool delegate = only(delegation(MultiAgentLimits.DEFAULTS).toolsFor(List.of(exec),
+                new SubAgentDelegation.TurnContext("ada", "s1", def -> client, t -> t, null, null)));
+        streams.add(sse(toolCall(0, "call_1", "exec", "{\"command\":\"first\"}"),
+                toolCall(1, "call_2", "exec", "{\"command\":\"second\"}")));
+        streams.add(sse(content("done")));
+
+        assertEquals("done", delegate.execute(task("run two commands")));
+
+        assertEquals(List.of("{\"command\":\"first\"}", "{\"command\":\"second\"}"), order);
+        assertEquals(1, peak.get(), "commands ran at the same time");
     }
 
     @Test
