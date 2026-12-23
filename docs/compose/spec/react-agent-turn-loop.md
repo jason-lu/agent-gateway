@@ -56,18 +56,20 @@ ChatService / ChatConsole
 
 History cannot be passed to `call(...)`: `AgentBase.notifyPreCall` rejects `SYSTEM` messages in the input, and `memory.context()` contains the `【历史对话摘要】` system message. `TurnModel` prepends it instead, which also keeps `ConversationMemory` the only source of history.
 
+**`TurnModel` also drops message names.** The agent signs its own messages, so they reach the wire with `"name":"assistant"`. With the name removed, the agent sends the same `messages` and `tools` as `ToolLoop`, including argument text byte for byte (R1 compares both).
+
 ### [S2.3] Behaviour differences
 
-Read from the AgentScope 2.0.5 source and not yet run; R1 confirms them.
+Confirmed by R1 against AgentScope 2.0.5 (`ReActTurnSpikeTest`, one test per row).
 
 | # | `ToolLoop` today | `ReActAgent` default | Decision |
 |---|---|---|---|
 | D1 | Tool calls in a round run one after another | In parallel, unless the tool is a `ToolBase` marked not concurrency-safe | `BridgedTool` sets `concurrencySafe(false)` |
 | D2 | No loop-level tool timeout | 5 minutes per tool call | Explicit config: one attempt, no cap. Tools keep their own timeouts |
 | D3 | Over 30 rounds: `LlmException` | One more LLM call writes a wrap-up answer | **Use AgentScope's** (S2.4) |
-| D4 | An empty final answer is returned as is | Adds a reminder and asks again | Accept. The round limit bounds it |
+| D4 | An empty final answer is returned as is | Adds a reminder and asks again, also when the answer is only whitespace | Accept. The round limit bounds it |
 | D5 | `error: unknown tool 'x'` | `Tool not found: x` | Accept the new wording |
-| D6 | Arguments go to the tool as sent | Checked against the JSON schema first | Accept. R1 checks that `LazyTools` stub schemas pass |
+| D6 | Arguments go to the tool as sent | Checked against the JSON schema first | Accept. `LazyTools` stub schemas and empty arguments pass. Our tool must read the raw text from `ToolUseBlock.getContent()`; the parsed map loses it |
 | D7 | Partial text is kept on failure (B7) | Partial text is dropped on errors | `TurnModel` records it |
 | D8 | Duplicate tool name: first wins (B14) | Last wins | De-duplicate before registering |
 
@@ -101,6 +103,8 @@ Read from the AgentScope 2.0.5 source and not yet run; R1 confirms them.
 2. The runner calls `PermissionPrompter.ask(calls)`. Web sends an SSE event `permission` with `{requestId, calls: [{callId, tool, server, arguments}]}`.
 3. The user answers through `POST /api/v1/sessions/{id}/permissions/{requestId}` with `{decisions: [{callId, decision: once|always|deny, reason?}]}`. Only the session's owner may answer, and only once.
 4. The runner calls the agent again with `ConfirmResult`s. A denied call returns to the model as `Permission denied by user`, or the user's reason.
+
+While a round waits, none of its calls run, including those that don't ask. Arguments are checked against the schema only after the answer, so the user can be asked about a call that is then rejected. Accepted: it should be rare, and nothing runs. Broken JSON is rejected without asking.
 
 | Situation | Result |
 |---|---|
@@ -156,6 +160,8 @@ Old conversations that contain `exec` calls stay readable, because tool calls ar
 
 `TurnModel` and `BridgedTool` write to one `TurnRecorder`: assistant text, tool calls (raw argument JSON), usage and tool results. Results that never reach our tool (denied, unknown tool, invalid arguments) are read from the next round's input. The turn is committed once with `memory.replaceAll(...)`, also after a failure. A run that produced nothing leaves the memory untouched.
 
+Denied results are added to the context before the round's other results, so the recorder must match results to calls by id, not by position.
+
 **New rule, B15:** every committed tool call has a result. A call that was cut off gets `error: tool call was cancelled`.
 
 B15 also fixes a gap in today's `ToolLoop`. It adds the assistant tool-call message to the turn *before* sending the `tool` start event. If the client has disconnected, that send throws and the turn is saved with an unanswered tool call. OpenAI-compatible providers generally reject such a request, so the session's next message may fail. The unanswered call was reproduced and fixed in R0; the provider's rejection was not tested.
@@ -165,8 +171,9 @@ B15 also fixes a gap in today's `ToolLoop`. It adds the assistant tool-call mess
 Deltas and tools run on Reactor threads while the SSE virtual thread waits.
 
 - **Timings:** `TurnTimings` is thread-bound, and pooled threads don't see it. Capture the collector at the start, as `UsageRecordingModel` does. Time spent waiting for the user is recorded separately, not as LLM or tool time.
-- **Lock:** a tool or callback that takes the session memory lock from a Reactor thread would deadlock. Audit `MemoryTools`, the moderation segment gate and `gateDelegated`.
-- **Cancellation:** a failed `onTool` must cancel the run explicitly, because the bridge turns tool exceptions into result text. No callback may arrive after `run` returns.
+- **Lock:** a tool or callback that takes the session memory lock from a Reactor thread would deadlock. Audited in R1, none does: `MemoryTools` only use the memory store; the segment gate and `gateDelegated` only moderate and write audit rows; the SSE callbacks only send. `gateInput`, `gateOutput`, `applyOutputBlock` and the preamble run on the turn thread, outside the agent. New tools must keep to this.
+- **Thread pool:** model streams and tools both run on Reactor's `boundedElastic` pool, 10 threads per CPU core by default. A delegation holds one thread while its sub-agent needs more, so many at once could stall each other. R2 should give tools their own executor (`ToolkitConfig` accepts one).
+- **Cancellation:** a failed `onTool` must end the run explicitly, because the bridge turns tool exceptions into result text. A flag is enough: the remaining tools of the round skip, and `TurnModel` refuses the next model call. No callback may arrive after `run` returns.
 
 ### [S2.9] Size
 
@@ -216,12 +223,13 @@ Each phase is its own branch and PR; frontend work is a separate PR in `frontend
   - [x] Unanswered tool call reproduced in `ToolLoopTest` (`onTool` throws on START, and on END) and fixed (B15). The same path also stored the round's text twice; fixed too.
   - [x] `coder` sub-agent: two `exec` calls in one round did overlap (D1). Now sequential.
   - [x] `exec` is switched off in production (`AGENT_EXEC_ENABLED=false`) until the sandbox is ready. This also hides `coder`.
-- [ ] **R1: spike, go/no-go.** Test-only code in `llm-agentscope` against the scripted upstream.
-  - [ ] Prefix, deltas and D1–D8 behave as described. A throwing `onDelta` stops the round before any tool runs, also in the wrap-up call.
-  - [ ] Ask, then resume on the same agent instance without a state store: approve, deny, and a mix in one round.
-  - [ ] Lock audit (S2.8).
+- [x] **R1: spike, go/no-go.** Test-only code in `llm-agentscope` against the scripted upstream. **Result: go** (`ReActTurnSpikeTest`, 19 cases; no reflection, copied class or deprecated API).
+  - [x] Prefix, deltas and D1–D8 behave as described. A throwing `onDelta` stops the round before any tool runs, also in the wrap-up call.
+  - [x] Ask, then resume on the same agent instance without a state store: approve, deny, and a mix in one round.
+  - [x] Lock audit (S2.8).
   - **No-go** if this needs reflection, a copied framework class or a deprecated API.
 - [ ] **R2: runner behind the switch,** web and CLI, no prompts yet. One contract test runs against both loops.
+  - [ ] Also from R1: tool executor (S2.8); map upstream errors and missing tool-call ids to `LlmException` as `AgentScopeChatClient` does; quieten the `Toolkit` logger, which logs one INFO line per tool per turn.
 - [ ] **R3: permission prompts.**
   - [ ] Policy, trusted-server flag, "always allow" table, SSE event, answer endpoint, turn lock, budget clock, CLI prompt.
   - [ ] Frontend: prompt in the chat, list and revoke in settings.
@@ -249,5 +257,6 @@ The leanings below are the user's as of 2026-12-23. They are **not final**; conf
 
 ## Journey log
 
+- 2026-12-23: R1 done, go. The design held; the one surprise on the wire was the `name` field.
 - 2026-12-23: First draft recommended stopping after R0, because the migration alone saves no code. An earlier outline used `PreReasoningEvent` and `stream(...)`, both deprecated for removal; replaced by a `Model` decorator.
 - 2026-12-23: The user set the goals in S1, so the spec was rewritten around them. Source reading found that `ShellCommandTool` skips permission checks, that the wrap-up call swallows exceptions (including moderation blocks), and that the round count restarts after each prompt. Nothing has been run yet.
