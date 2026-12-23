@@ -3,6 +3,7 @@ package dev.kualu;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.tools.WebSearchTool;
 import dev.kualu.agentscope.ChatModelClientFactory;
+import dev.kualu.agentscope.TurnLoop;
 import dev.kualu.agentscope.mcp.SdkMcpSessionFactory;
 import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
@@ -48,6 +49,7 @@ public class Main {
             }
         }
 
+        TurnLoop turnLoop = TurnLoop.of(envOr("AGENT_TURN_LOOP", "tool-loop"));
         LlmConfig config = LlmConfig.fromEnvironment();
         // Chat turns, the summariser and moderation share one client (spec P3.2).
         ChatModelClientFactory chatClients = new ChatModelClientFactory(ImageSource.passThrough(), config.idleTimeout());
@@ -66,7 +68,7 @@ public class Main {
                 List<AgentTool> all = new ArrayList<>(staticTools);
                 all.addAll(mcp.tools());
                 return dev.kualu.llm.tools.LazyTools.wrap(all);
-            }, moderator).run();
+            }, moderator, turnLoop).run();
         } finally {
             mcp.close();
             chatClients.close();

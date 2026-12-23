@@ -42,13 +42,13 @@ import java.util.function.Supplier;
  * payload leads with the standing {@link #TOOL_POLICY} system message (request-only;
  * it is never stored in the memory).</p>
  */
-public final class ToolLoop {
+public final class ToolLoop implements TurnRunner {
 
     /** Upper bound on model calls per run; each round may request and execute tools. */
     public static final int DEFAULT_MAX_ROUNDS = 30;
 
     /** Result stored for a tool call the run was cut off before answering. */
-    static final String CANCELLED_RESULT = "error: tool call was cancelled";
+    public static final String CANCELLED_RESULT = "error: tool call was cancelled";
 
     /** Name of the classpath resource holding the standing tool-use policy. */
     static final String TOOL_POLICY_RESOURCE = "tool-policy.txt";
@@ -155,6 +155,7 @@ public final class ToolLoop {
      * Runs one user turn carrying images (URLs / {@code data:} URIs for vision
      * models) without streaming. {@code images} may be {@code null} or empty.
      */
+    @Override
     public String run(ConversationMemory memory, String userContent, List<String> images) {
         return runTurn(memory, ChatMessage.user(userContent, images), null, false, null);
     }
@@ -175,6 +176,7 @@ public final class ToolLoop {
      * {@code null}). The reply text (everything the model said across tool rounds)
      * is returned.
      */
+    @Override
     public String run(ConversationMemory memory, String userContent, List<String> images, Consumer<String> onDelta,
             Consumer<ToolEvent> onTool) {
         return runTurn(memory, ChatMessage.user(userContent, images), onDelta, true, onTool);

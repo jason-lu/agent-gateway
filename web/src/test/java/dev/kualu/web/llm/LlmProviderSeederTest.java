@@ -1,5 +1,6 @@
 package dev.kualu.web.llm;
 
+import dev.kualu.agentscope.TurnLoop;
 import dev.kualu.web.config.LlmProperties;
 import org.junit.jupiter.api.Test;
 
@@ -54,6 +55,6 @@ class LlmProviderSeederTest {
     }
 
     private static LlmProperties env(String baseUrl, String apiKey, String model) {
-        return new LlmProperties(baseUrl, apiKey, model, 90);
+        return new LlmProperties(baseUrl, apiKey, model, 90, TurnLoop.TOOL_LOOP);
     }
 }

@@ -38,6 +38,7 @@ Every user picks a concrete model in the chat window (`GET /api/v1/llm/models` l
 | Base URL | `LLM_BASE_URL` | `BASE_URL` | `llm.base-url` |
 | API key | `LLM_API_KEY` | `API_KEY` | `llm.api-key` |
 | Model | `LLM_MODEL` | `MODEL` | `llm.model` |
+| Chat agent loop | `AGENT_TURN_LOOP` | — | `llm.turn-loop` (default `tool-loop`; `react-agent` runs chat turns on AgentScope's `ReActAgent`, on trial) |
 | JWT secret | `AGENT_JWT_SECRET` | — | `agent.security.jwt-secret` (min 32 chars, required to start web) |
 | JWT TTL | `AGENT_JWT_TTL` | — | `agent.security.jwt-ttl` (default `2h`, access-token lifetime) |
 | Idle timeout | `AGENT_REFRESH_IDLE_TIMEOUT` | — | `agent.security.refresh-idle-timeout` (default `24h`) |

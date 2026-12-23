@@ -207,16 +207,7 @@ public final class AgentScopeChatClient implements ChatModelClient {
             throw consumerFailure[0] != null ? consumerFailure[0] : translate(ex);
         }
 
-        List<ToolCall> toolCalls = new ArrayList<>();
-        for (ToolUseBlock use : calls.buildAllToolCalls()) {
-            if (use.getId() == null || use.getId().isBlank() || SYNTHETIC_ID.matcher(use.getId()).matches()) {
-                throw new LlmException("LLM stream returned a tool call without an id or name");
-            }
-            if (use.getName() == null || use.getName().isBlank()) {
-                throw new LlmException("LLM stream returned a tool call without a name");
-            }
-            toolCalls.add(new ToolCall(use.getId(), use.getName(), argumentsOf(use)));
-        }
+        List<ToolCall> toolCalls = finishedCalls(calls).stream().map(AgentScopeChatClient::toToolCall).toList();
         if (onDelta == null && text.isEmpty() && toolCalls.isEmpty()) {
             throw new LlmException("LLM response had no content");
         }
@@ -225,7 +216,7 @@ public final class AgentScopeChatClient implements ChatModelClient {
 
     // ---- outbound mapping ------------------------------------------------------------
 
-    private List<Msg> toMsgs(List<ChatMessage> messages) {
+    List<Msg> toMsgs(List<ChatMessage> messages) {
         if (messages == null || messages.isEmpty()) {
             throw new LlmException("messages must not be empty");
         }
@@ -289,7 +280,7 @@ public final class AgentScopeChatClient implements ChatModelClient {
         return Msg.builder().role(MsgRole.TOOL).content(result).build();
     }
 
-    private static List<ToolSchema> toSchemas(List<ToolSpec> tools) {
+    static List<ToolSchema> toSchemas(List<ToolSpec> tools) {
         if (tools == null || tools.isEmpty()) {
             return List.of();
         }
@@ -305,6 +296,24 @@ public final class AgentScopeChatClient implements ChatModelClient {
     }
 
     // ---- inbound mapping -------------------------------------------------------------
+
+    /** The calls of a finished stream. One without an id or a name is an upstream error. */
+    static List<ToolUseBlock> finishedCalls(ToolCallsAccumulator calls) {
+        List<ToolUseBlock> finished = calls.buildAllToolCalls();
+        for (ToolUseBlock use : finished) {
+            if (use.getId() == null || use.getId().isBlank() || SYNTHETIC_ID.matcher(use.getId()).matches()) {
+                throw new LlmException("LLM stream returned a tool call without an id or name");
+            }
+            if (use.getName() == null || use.getName().isBlank()) {
+                throw new LlmException("LLM stream returned a tool call without a name");
+            }
+        }
+        return finished;
+    }
+
+    static ToolCall toToolCall(ToolUseBlock use) {
+        return new ToolCall(use.getId(), use.getName(), argumentsOf(use));
+    }
 
     private static String argumentsOf(ToolUseBlock use) {
         if (use.getContent() != null && !use.getContent().isBlank()) {
@@ -327,9 +336,9 @@ public final class AgentScopeChatClient implements ChatModelClient {
     }
 
     /** Maps AgentScope/transport failures onto our {@link LlmException} vocabulary. */
-    private static RuntimeException translate(RuntimeException ex) {
-        if (ex instanceof LlmException) {
-            return ex;
+    static LlmException translate(Throwable ex) {
+        if (ex instanceof LlmException llm) {
+            return llm;
         }
         for (Throwable t = ex; t != null; t = t.getCause()) {
             if (t instanceof TimeoutException) {

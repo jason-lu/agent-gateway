@@ -26,6 +26,8 @@ llm:
   model: ${LLM_MODEL:${MODEL:}}
   # Whole seconds a stream may stay silent before it is aborted (0 disables).
   idle-timeout-seconds: ${LLM_IDLE_TIMEOUT:90}
+  # Agent loop behind the chat: tool-loop (ours) or react-agent (AgentScope's, on trial).
+  turn-loop: ${AGENT_TURN_LOOP:tool-loop}
 
 agent:
   metrics:
@@ -177,6 +179,8 @@ logging:
     # WARN with the full error body; the failure already reaches the user as an
     # LlmException.
     io.agentscope.core.model.transport.JdkHttpTransport: ERROR
+    # One INFO line per registered tool, and the react-agent loop registers them every turn.
+    io.agentscope.core.tool.Toolkit: WARN
     # Errors the transport reports after we cancelled a stream (client disconnect,
     # stall) are "dropped" and logged at ERROR; cancellation is handled on our side.
     reactor.core.publisher.Operators: "OFF"

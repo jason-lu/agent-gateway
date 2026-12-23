@@ -3,10 +3,13 @@ package dev.kualu;
 import com.sun.net.httpserver.HttpServer;
 import dev.kualu.agentscope.AgentScopeChatClient;
 import dev.kualu.agentscope.ChatModelClientFactory;
+import dev.kualu.agentscope.TurnLoop;
 import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
 import dev.kualu.llm.client.LlmConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -16,6 +19,7 @@ import java.io.StringReader;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,8 +35,9 @@ class MainChatClientTest {
         }
     }
 
-    @Test
-    void consoleTurn_runsOverTheAgentScopeClient() throws Exception {
+    @ParameterizedTest
+    @EnumSource(TurnLoop.class)
+    void consoleTurn_runsOverTheAgentScopeClient(TurnLoop turnLoop) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", ex -> {
             ex.getRequestBody().readAllBytes();
@@ -52,7 +57,7 @@ class MainChatClientTest {
                     Duration.ofSeconds(10)));
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             new ChatConsole(client, new BufferedReader(new StringReader("hi\n")),
-                    new PrintStream(bytes, true, StandardCharsets.UTF_8), true).run();
+                    new PrintStream(bytes, true, StandardCharsets.UTF_8), true, null, List::of, null, turnLoop).run();
 
             String out = bytes.toString(StandardCharsets.UTF_8);
             assertTrue(out.contains("Hello from AgentScope"), out);

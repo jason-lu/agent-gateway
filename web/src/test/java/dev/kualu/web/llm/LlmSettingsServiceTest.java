@@ -1,5 +1,6 @@
 package dev.kualu.web.llm;
 
+import dev.kualu.agentscope.TurnLoop;
 import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
 import dev.kualu.web.chat.LlmNotConfiguredException;
@@ -292,7 +293,7 @@ class LlmSettingsServiceTest {
     }
 
     private LlmSettingsService service() {
-        return new LlmSettingsService(store, preferences, new LlmProperties(null, null, null, 90),
+        return new LlmSettingsService(store, preferences, new LlmProperties(null, null, null, 90, TurnLoop.TOOL_LOOP),
                 ImageSource.passThrough());
     }
 
