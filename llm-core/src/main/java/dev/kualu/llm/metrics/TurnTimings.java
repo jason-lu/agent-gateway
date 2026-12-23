@@ -119,9 +119,17 @@ public final class TurnTimings {
     public static void recordLlmRound(long ms) {
         TurnTimings t = BOUND.get();
         if (t != null) {
-            t.llmMs += ms;
-            t.llmRounds++;
+            t.addLlmRound(ms);
         }
+    }
+
+    // The add*/markFirstDelta instance methods serve loops whose rounds and tools run on
+    // threads that can't see the thread-local: they capture current() once and use it directly.
+
+    /** Instance form of {@link #recordLlmRound}. */
+    public synchronized void addLlmRound(long ms) {
+        llmMs += ms;
+        llmRounds++;
     }
 
     /**
@@ -135,7 +143,8 @@ public final class TurnTimings {
         }
     }
 
-    private synchronized void addTokenUsage(TokenUsage usage) {
+    /** Instance form of {@link #recordTokenUsage}. */
+    public synchronized void addTokenUsage(TokenUsage usage) {
         if (usage != null) {
             addToTotals(usage);
             lastPromptTokens = usage.promptTokens();
@@ -174,8 +183,15 @@ public final class TurnTimings {
     /** First streamed delta of the turn; later deltas are ignored. */
     public static void recordFirstDelta() {
         TurnTimings t = BOUND.get();
-        if (t != null && t.llmTtftMs < 0) {
-            t.llmTtftMs = (System.nanoTime() - t.startedNanos) / 1_000_000;
+        if (t != null) {
+            t.markFirstDelta();
+        }
+    }
+
+    /** Instance form of {@link #recordFirstDelta}. */
+    public synchronized void markFirstDelta() {
+        if (llmTtftMs < 0) {
+            llmTtftMs = (System.nanoTime() - startedNanos) / 1_000_000;
         }
     }
 
@@ -183,9 +199,13 @@ public final class TurnTimings {
     public static void recordTool(String name, long ms) {
         TurnTimings t = BOUND.get();
         if (t != null) {
-            t.tools.merge(name, new long[] {1, ms},
-                    (a, b) -> new long[] {a[0] + b[0], a[1] + b[1]});
+            t.addTool(name, ms);
         }
+    }
+
+    /** Instance form of {@link #recordTool}. */
+    public synchronized void addTool(String name, long ms) {
+        tools.merge(name, new long[] {1, ms}, (a, b) -> new long[] {a[0] + b[0], a[1] + b[1]});
     }
 
     /** Session persist: JSON encode, DB write, payload size. */

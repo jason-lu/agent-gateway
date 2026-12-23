@@ -154,13 +154,35 @@ final class ScriptedUpstream implements AutoCloseable {
         return chunk(delta, null);
     }
 
+    /** Reasoning text, as thinking models stream it beside the answer. */
+    static String thinking(String text) {
+        JsonObject delta = new JsonObject();
+        delta.addProperty("reasoning_content", text);
+        return chunk(delta, null);
+    }
+
+    /** The closing chunk with the call's token usage. */
+    static String usage(int prompt, int completion) {
+        JsonObject usage = new JsonObject();
+        usage.addProperty("prompt_tokens", prompt);
+        usage.addProperty("completion_tokens", completion);
+        usage.addProperty("total_tokens", prompt + completion);
+        JsonObject chunk = new JsonObject();
+        chunk.add("choices", new JsonArray());
+        chunk.add("usage", usage);
+        return chunk.toString();
+    }
+
+    /** @param id {@code null} leaves the id out, as some providers do */
     static String call(int index, String id, String name, String arguments) {
         JsonObject function = new JsonObject();
         function.addProperty("name", name);
         function.addProperty("arguments", arguments);
         JsonObject call = new JsonObject();
         call.addProperty("index", index);
-        call.addProperty("id", id);
+        if (id != null) {
+            call.addProperty("id", id);
+        }
         call.addProperty("type", "function");
         call.add("function", function);
         JsonArray calls = new JsonArray();

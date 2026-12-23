@@ -1,5 +1,6 @@
 package dev.kualu;
 
+import dev.kualu.agentscope.TurnLoop;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.ChatMessage;
 import dev.kualu.llm.memory.ConversationMemory;
@@ -7,7 +8,7 @@ import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.llm.ToolCall;
-import dev.kualu.llm.tools.ToolLoop;
+import dev.kualu.llm.tools.TurnRunner;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -25,7 +26,7 @@ import java.util.Objects;
  *
  * <p>Keeps a {@link ConversationMemory} so each turn sees prior context.
  * Use {@code /clear} to reset memory and {@code /history} to inspect it.
- * Tool calls are run by {@link ToolLoop} inside the turn.
+ * Tool calls are run by the {@link TurnRunner} inside the turn.
  */
 public class ChatConsole {
 
@@ -34,7 +35,7 @@ public class ChatConsole {
     private final PrintStream out;
     private final ConversationMemory memory;
     private final MemoryCompressor compressor;
-    private final ToolLoop toolLoop;
+    private final TurnRunner turnRunner;
     private final dev.kualu.llm.moderation.ContentModerator moderator;
     private boolean streaming;
 
@@ -65,12 +66,19 @@ public class ChatConsole {
     public ChatConsole(ChatModelClient client, BufferedReader in, PrintStream out, boolean streaming,
                        MemoryCompressor compressor, java.util.function.Supplier<List<AgentTool>> tools,
                        dev.kualu.llm.moderation.ContentModerator moderator) {
+        this(client, in, out, streaming, compressor, tools, moderator, TurnLoop.TOOL_LOOP);
+    }
+
+    /** @param turnLoop which agent loop runs the turns ({@code AGENT_TURN_LOOP}) */
+    public ChatConsole(ChatModelClient client, BufferedReader in, PrintStream out, boolean streaming,
+                       MemoryCompressor compressor, java.util.function.Supplier<List<AgentTool>> tools,
+                       dev.kualu.llm.moderation.ContentModerator moderator, TurnLoop turnLoop) {
         this.client = Objects.requireNonNull(client, "client");
         this.in = Objects.requireNonNull(in, "in");
         this.out = Objects.requireNonNull(out, "out");
         this.memory = new ConversationMemory();
         this.compressor = compressor;
-        this.toolLoop = new ToolLoop(client, tools);
+        this.turnRunner = turnLoop.runner(client, tools, List::of);
         this.moderator = moderator;
         this.streaming = streaming;
     }
@@ -242,10 +250,10 @@ public class ChatConsole {
             if (streaming) {
                 if (moderator != null) {
                     var gate = new dev.kualu.llm.moderation.SegmentGate(moderator, this::printDelta);
-                    reply = toolLoop.run(memory, effective, gate);
+                    reply = turnRunner.run(memory, effective, List.of(), gate, null);
                     gate.finish();
                 } else {
-                    reply = toolLoop.run(memory, effective, this::printDelta);
+                    reply = turnRunner.run(memory, effective, List.of(), this::printDelta, null);
                 }
                 out.println();
                 // The segments are already on screen; an L2-only finding is fixed
@@ -255,7 +263,7 @@ public class ChatConsole {
                     out.println(finalReply);
                 }
             } else {
-                reply = toolLoop.run(memory, effective);
+                reply = turnRunner.run(memory, effective, List.of());
                 out.print(gateOutput(reply));
                 out.println();
             }

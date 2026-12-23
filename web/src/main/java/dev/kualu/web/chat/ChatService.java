@@ -1,6 +1,7 @@
 package dev.kualu.web.chat;
 
 import dev.kualu.agentscope.SubAgentDelegation;
+import dev.kualu.agentscope.TurnLoop;
 import dev.kualu.llm.AgentEvent;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.ChatMessage;
@@ -15,11 +16,13 @@ import dev.kualu.llm.memory.ContextBreakdown;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.llm.metrics.TurnTimings;
 import dev.kualu.llm.tools.ToolLoop;
+import dev.kualu.llm.tools.TurnRunner;
 import dev.kualu.mcp.McpConnectionManager;
 import dev.kualu.web.api.ApiDtos.ContextStatsResponse;
 import dev.kualu.web.api.ApiDtos.HistoryMessage;
 import dev.kualu.web.api.ApiDtos.RawMessage;
 import dev.kualu.web.api.ApiDtos.RawToolCall;
+import dev.kualu.web.config.LlmProperties;
 import dev.kualu.web.llm.LlmSettingsService;
 import dev.kualu.web.memory.SemanticMemory;
 import dev.kualu.web.mcp.UserMcpRegistry;
@@ -48,7 +51,7 @@ import java.util.function.Consumer;
 
 /**
  * Turns HTTP chat operations into llm-core calls and session updates.
- * Tool calls (built-in + MCP tools) are run by {@link ToolLoop} inside the turn;
+ * Tool calls (built-in + MCP tools) are run by the {@link TurnRunner} inside the turn;
  * the tool list is re-read every turn so MCP tools can come and go.
  *
  * <p>Memory compression runs after the turn, on a background executor: the fold
@@ -76,6 +79,7 @@ public class ChatService {
     private final TokenUsageStore tokenUsageStore;
     private final Executor compressExecutor;
     private final SubAgentDelegation subAgents;
+    private final TurnLoop turnLoop;
 
     @Autowired
     public ChatService(
@@ -89,9 +93,12 @@ public class ChatService {
             dev.kualu.web.moderation.ModerationService moderation,
             SemanticMemory semanticMemory,
             TokenUsageStore tokenUsageStore,
-            SubAgentDelegation subAgents) {
+            SubAgentDelegation subAgents,
+            LlmProperties llmProperties) {
         this(sessionStore, llmSettings, compressors, tools, mcpManagers, userMcpRegistries,
-                turnMetrics, moderation, newDaemonExecutor(), semanticMemory, tokenUsageStore, subAgents);
+                turnMetrics, moderation, newDaemonExecutor(), semanticMemory, tokenUsageStore, subAgents,
+                llmProperties.turnLoop());
+        log.info("chat turns run on {}", turnLoop);
     }
 
     /** Visible for tests: semantic memory off (keeps older call sites compiling). */
@@ -140,10 +147,10 @@ public class ChatService {
             TokenUsageStore tokenUsageStore) {
         this(sessionStore, llmSettings, compressors, tools, mcpManagers, userMcpRegistries,
                 turnMetrics, moderation, compressExecutor, semanticMemory, tokenUsageStore,
-                new SubAgentDelegation(SubAgentRegistry.empty(), MultiAgentLimits.DEFAULTS));
+                new SubAgentDelegation(SubAgentRegistry.empty(), MultiAgentLimits.DEFAULTS), TurnLoop.TOOL_LOOP);
     }
 
-    /** Visible for tests: full control, sub-agent delegation included. */
+    /** Visible for tests: full control, sub-agent delegation and the turn loop included. */
     ChatService(
             SessionStore sessionStore,
             LlmSettingsService llmSettings,
@@ -156,8 +163,10 @@ public class ChatService {
             Executor compressExecutor,
             SemanticMemory semanticMemory,
             TokenUsageStore tokenUsageStore,
-            SubAgentDelegation subAgents) {
+            SubAgentDelegation subAgents,
+            TurnLoop turnLoop) {
         this.subAgents = subAgents;
+        this.turnLoop = turnLoop;
         this.sessionStore = sessionStore;
         this.llmSettings = llmSettings;
         this.compressor = compressors.getIfAvailable();
@@ -268,14 +277,14 @@ public class ChatService {
      * run(), and the semantic-memory preamble (policy + {@code 【用户记忆】} block)
      * is rebuilt per request — request-only, never stored.
      */
-    private ToolLoop toolLoop(Session session, ChatModelClient client, String userContent) {
-        return toolLoop(session, client, userContent, null, null);
+    private TurnRunner turnRunner(Session session, ChatModelClient client, String userContent) {
+        return turnRunner(session, client, userContent, null, null);
     }
 
-    private ToolLoop toolLoop(Session session, ChatModelClient client, String userContent,
+    private TurnRunner turnRunner(Session session, ChatModelClient client, String userContent,
             Consumer<AgentEvent> onAgent, Consumer<ToolEvent> onTool) {
         String owner = session.owner();
-        return new ToolLoop(client, () -> withSubAgents(session, client, toolsFor(owner), onAgent, onTool),
+        return turnLoop.runner(client, () -> withSubAgents(session, client, toolsFor(owner), onAgent, onTool),
                 () -> semanticMemory.preamble(owner, userContent));
     }
 
@@ -325,7 +334,7 @@ public class ChatService {
             String effective = gateInput(session, content);
             try {
                 // The tool loop commits the user turn, any tool rounds, and the reply.
-                String reply = toolLoop(session, client, effective).run(session.memory(), effective, images);
+                String reply = turnRunner(session, client, effective).run(session.memory(), effective, images);
                 String finalReply = moderation.gateOutput(session.memory(), session.owner(), session.id(), reply);
                 persistAppendedQuietly(session);
                 scheduleCompress(session);
@@ -364,7 +373,7 @@ public class ChatService {
             try {
                 // Tool events are loop metadata, not model text: they bypass the
                 // moderation segment gate and reach the caller unchanged.
-                String reply = toolLoop(session, client, effective, onAgent, onTool)
+                String reply = turnRunner(session, client, effective, onAgent, onTool)
                         .run(session.memory(), effective, images, sink, onTool);
                 if (gate != null) {
                     gate.finish();
