@@ -227,6 +227,11 @@ public final class AgentScopeChatClient implements ChatModelClient {
             boolean carriesTools = message.toolCalls() != null || "tool".equals(message.role());
             boolean carriesImages = message.images() != null && !message.images().isEmpty();
             if (message.content().isBlank() && !carriesTools && !carriesImages) {
+                if ("assistant".equals(message.role())) {
+                    // An empty model answer stored by an older version. It says nothing, and
+                    // refusing it would fail every later message of that chat.
+                    continue;
+                }
                 throw new LlmException("message content must not be blank");
             }
             out.add(switch (message.role()) {

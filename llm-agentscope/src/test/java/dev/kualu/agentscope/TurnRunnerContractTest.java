@@ -205,6 +205,35 @@ class TurnRunnerContractTest {
         assertTrue(events.isEmpty());
     }
 
+    /** Older versions stored empty answers; such a chat must still work. */
+    @ParameterizedTest
+    @EnumSource(TurnLoop.class)
+    void storedBlankAnswerDoesNotBreakTheChat(TurnLoop loop) {
+        memory.replaceAll(List.of(ChatMessage.user("first"), ChatMessage.assistant("")));
+        upstream.reply(text("hello"));
+
+        assertEquals("hello", run(loop));
+
+        assertEquals(2, upstream.messages(0).size(), "the blank answer is not sent");
+    }
+
+    /** ToolLoop returns the empty answer, the agent reports an error; neither may break the chat. */
+    @ParameterizedTest
+    @EnumSource(TurnLoop.class)
+    void emptyAnswerIsNotStored(TurnLoop loop) {
+        upstream.reply(call(0, "c1", "search", "{}"));
+        upstream.reply();
+        upstream.reply(text("hello"));
+        try {
+            run(loop, search);
+        } catch (LlmException ex) {
+            assertEquals(TurnLoop.REACT_AGENT, loop, ex.getMessage());
+        }
+        assertEquals(List.of("user", "assistant", "tool"), roles());
+
+        assertEquals("hello", run(loop, search));
+    }
+
     // ---------------------------------------------------------------- tools that go wrong
 
     @ParameterizedTest

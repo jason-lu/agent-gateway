@@ -30,7 +30,8 @@ import java.util.function.Supplier;
  * results back, and repeat until the model answers with text.
  *
  * <p>Memory contract: on success the memory gains the user turn, every assistant
- * tool-call turn with its tool results, and the final assistant text. On failure,
+ * tool-call turn with its tool results, and the final assistant text (unless it is
+ * blank: a blank message can't be sent again). On failure,
  * whatever actually happened is kept (the user turn, completed tool rounds, and any
  * partially streamed text); a run that produced nothing leaves the memory untouched.
  * Every stored tool call has a result: calls the failure cut off get
@@ -225,7 +226,9 @@ public final class ToolLoop implements TurnRunner {
                 reply.append(turn.content());
 
                 if (!turn.hasToolCalls()) {
-                    turns.add(ChatMessage.assistant(turn.content(), turn.usage()));
+                    if (!turn.content().isBlank()) {
+                        turns.add(ChatMessage.assistant(turn.content(), turn.usage()));
+                    }
                     commit(memory, userTurn, turns);
                     return reply.toString();
                 }
@@ -253,7 +256,7 @@ public final class ToolLoop implements TurnRunner {
             throw new LlmException("tool-call loop exceeded " + maxRounds + " rounds");
         } catch (RuntimeException ex) {
             answerCutOffCalls(turns);
-            if (!streamed.isEmpty()) {
+            if (!streamed.toString().isBlank()) {
                 turns.add(ChatMessage.assistant(streamed.toString()));
             }
             if (!turns.isEmpty()) {
