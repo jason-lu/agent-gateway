@@ -48,7 +48,7 @@ import java.util.function.Consumer;
 
 /**
  * Turns HTTP chat operations into llm-core calls and session updates.
- * Tool calls (exec + MCP tools) are run by {@link ToolLoop} inside the turn;
+ * Tool calls (built-in + MCP tools) are run by {@link ToolLoop} inside the turn;
  * the tool list is re-read every turn so MCP tools can come and go.
  *
  * <p>Memory compression runs after the turn, on a background executor: the fold
@@ -237,7 +237,7 @@ public class ChatService {
     }
 
     /**
-     * One turn's tool view: static beans (exec) bound to the owner via
+     * One turn's tool view: static beans (web search) bound to the owner via
      * {@link AgentTool#forUser}, the owner's own MCP tools, and the
      * shared {@code mcp.json} tools — minus any shared server the owner redefines
      * under the same name. The owner's semantic-memory tools ride along when the

@@ -1,7 +1,6 @@
 package dev.kualu;
 
 import dev.kualu.llm.AgentTool;
-import dev.kualu.llm.tools.ExecTool;
 import dev.kualu.llm.tools.WebSearchTool;
 import dev.kualu.agentscope.ChatModelClientFactory;
 import dev.kualu.agentscope.mcp.SdkMcpSessionFactory;
@@ -61,7 +60,6 @@ public class Main {
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         McpConnectionManager mcp = mcpManager();
         List<AgentTool> staticTools = new ArrayList<>();
-        staticTools.addAll(execTools());
         staticTools.addAll(webSearchTools());
         try {
             new ChatConsole(chat, in, System.out, streaming, compressor, () -> {
@@ -124,21 +122,6 @@ public class Main {
                 new SdkMcpSessionFactory());
         manager.start();
         return manager;
-    }
-
-    /** Builds the tool list from {@code AGENT_EXEC_*}; empty when the exec tool is disabled. */
-    static List<AgentTool> execTools() {
-        if (!Boolean.parseBoolean(envOr("AGENT_EXEC_ENABLED", "true"))) {
-            log.info("exec-tool configured: enabled=false");
-            return List.of();
-        }
-        Duration timeout = Duration.ofSeconds(Long.parseLong(envOr("AGENT_EXEC_TIMEOUT", "60")));
-        int outputLimit = Integer.parseInt(envOr("AGENT_EXEC_OUTPUT_LIMIT", "8000"));
-        String workdir = envOr("AGENT_EXEC_WORKDIR", "");
-        log.info("exec-tool configured: enabled=true, timeout={}s, output-limit={}, workdir={}",
-                timeout.toSeconds(), outputLimit, workdir.isBlank() ? "(inherited)" : workdir);
-        return List.of(new ExecTool(new ExecTool.Config(
-                timeout, outputLimit, workdir.isBlank() ? null : Path.of(workdir))));
     }
 
     /**

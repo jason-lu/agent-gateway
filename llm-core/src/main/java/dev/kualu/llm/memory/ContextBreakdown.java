@@ -18,7 +18,7 @@ import java.util.List;
  * history. Tool results and {@code tool_calls} arguments count as tool traffic
  * whatever their source. Tool definitions count as MCP when their wire name
  * starts with {@code mcp_} (the convention {@code McpToolAdapter} builds) and as
- * skill otherwise, so exec / web_search / memory tools land in skill.
+ * skill otherwise, so web_search / memory tools land in skill.
  *
  * <p>Estimates reuse {@link MemoryCompressor}'s rough text gauge (CJK-aware,
  * not a tokenizer), so the numbers track payload pressure rather than exact

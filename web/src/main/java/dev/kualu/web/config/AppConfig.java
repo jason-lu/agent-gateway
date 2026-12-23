@@ -1,7 +1,6 @@
 package dev.kualu.web.config;
 
 import tools.jackson.databind.ObjectMapper;
-import dev.kualu.llm.tools.ExecTool;
 import dev.kualu.llm.tools.WebSearchTool;
 import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.client.ImageSource;
@@ -340,37 +339,6 @@ public class AppConfig {
     public dev.kualu.agentscope.SubAgentDelegation subAgentDelegation(
             dev.kualu.llm.agents.SubAgentRegistry registry, dev.kualu.llm.agents.MultiAgentLimits limits) {
         return new dev.kualu.agentscope.SubAgentDelegation(registry, limits);
-    }
-
-    /**
-     * The exec tool lets the model run system commands; it exists only when enabled.
-     * {@code ChatService} picks up every {@code AgentTool} bean.
-     */
-    @Bean
-    @ConditionalOnProperty(name = "agent.tools.exec.enabled", havingValue = "true", matchIfMissing = true)
-    public ExecTool execTool(
-            ExecToolProperties properties,
-            dev.kualu.web.tools.UserToolEnvStore toolEnvStore) {
-        String workdir = properties.workdir() == null || properties.workdir().isBlank()
-                ? null
-                : properties.workdir();
-        ExecTool.Config config = new ExecTool.Config(
-                Duration.ofSeconds(properties.timeoutSeconds()),
-                properties.outputLimit(),
-                workdir == null ? null : Path.of(workdir));
-        String workspacesRoot = properties.workspacesRoot() == null || properties.workspacesRoot().isBlank()
-                ? null
-                : properties.workspacesRoot();
-        if (workspacesRoot == null) {
-            log.info("exec-tool configured: enabled=true, timeout={}s, output-limit={}, workdir={}",
-                    properties.timeoutSeconds(), properties.outputLimit(),
-                    workdir == null ? "(inherited)" : workdir);
-            return new ExecTool(config);
-        }
-        log.info("exec-tool configured: enabled=true, timeout={}s, output-limit={}, workspaces-root={}, config-env={}",
-                properties.timeoutSeconds(), properties.outputLimit(), workspacesRoot, properties.configEnv().keySet());
-        return new ExecTool(config,
-                new dev.kualu.web.tools.ExecScopeResolver(Path.of(workspacesRoot), toolEnvStore, properties.configEnv()));
     }
 
     /**

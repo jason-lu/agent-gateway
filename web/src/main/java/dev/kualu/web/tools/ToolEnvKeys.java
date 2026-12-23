@@ -5,8 +5,8 @@ import java.util.regex.Pattern;
 
 /**
  * Key rules for {@link UserToolEnvStore} entries: upper-case env names only, and the
- * variables the workspace machinery manages (config-location roots, interpreter and
- * loader overrides) are reserved so a personal credential can never rewire them.
+ * config-location, interpreter and loader variables are reserved so a personal
+ * credential can never rewire a tool process.
  */
 public final class ToolEnvKeys {
 
@@ -16,7 +16,7 @@ public final class ToolEnvKeys {
     public static final int MAX_VALUE_LENGTH = 16_384;
 
     private static final Set<String> RESERVED = Set.of(
-            // managed by the per-workspace config-env registry (see ExecTool.CONFIG_ENV_TEMPLATES)
+            // where CLIs keep their config and credentials
             "GH_CONFIG_DIR", "CLOUDSDK_CONFIG", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE",
             "GIT_CONFIG_GLOBAL", "DOCKER_CONFIG", "KUBECONFIG", "AZURE_CONFIG_DIR", "NPM_CONFIG_USERCONFIG",
             "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",

@@ -20,8 +20,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Per-user tool credentials: masking, key validation, and owner isolation.
- * {@code GH_TOKEN} is the archetypal entry — the exec tool injects it only into
- * the owner's own runs.
+ * {@code GH_TOKEN} is the archetypal entry — it enables only the owner's own
+ * GitHub MCP server.
  */
 @SpringBootTest(properties = {
         "agent.store=memory",
