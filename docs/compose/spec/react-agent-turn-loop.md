@@ -187,7 +187,7 @@ The sandbox server is a new service to deploy, patch and monitor. That replaces 
 - `llm.turn-loop=tool-loop|react-agent` (env `AGENT_TURN_LOOP`), default `tool-loop`. Prompts exist only under `react-agent`.
 - `agent.tools.permissions.enabled` turns prompts off separately.
 - One week in production on `react-agent`, then flip the default, then delete `ToolLoop` and the switch.
-- `exec` is off in production from R0 on, so there is no shell and no `coder` there until X2. The code is deleted only after the sandbox has served `coder` in production for a week.
+- `exec` is deleted ahead of the sandbox (decided 2026-12-23), so there is no shell and no `coder` in any environment, web or CLI, until X2.
 
 ## [S3] Out of Scope
 
@@ -228,7 +228,8 @@ Each phase is its own branch and PR; frontend work is a separate PR in `frontend
 - [ ] **R4: remove `ToolLoop`** after the trial.
 - [ ] **X1: choose the sandbox server** against E1–E5. Can run in parallel with R1–R4.
 - [ ] **X2: connect it:** per-owner server entry, `coder` moved over, isolation test with two accounts.
-- [ ] **X3: delete `ExecTool`** after the trial. X2 should not reach production before R3, so that main-chat shell calls ask first.
+  - X2 should not reach production before R3, so that main-chat shell calls ask first.
+- [x] **X3: delete `ExecTool`.** Done first instead of last: there is no machine to host a sandbox yet. The `coder` definition, `AgentTool.forUser` and the credential store stay for X2.
 
 ## 待确认
 
@@ -241,6 +242,7 @@ The leanings below are the user's as of 2026-12-23. They are **not final**; conf
 ## 已决事项
 
 - 2026-12-23: Production runs without `exec` until the sandbox is ready.
+- 2026-12-23: Delete `ExecTool` now rather than after the sandbox trial, because no Docker host is available.
 - 2026-12-23: Go ahead with `ReActAgent` for the chat, for permission prompts and its round limit.
 - 2026-12-23: Remove `ExecTool`; shell access comes from a sandboxed MCP server.
 - 2026-12-23: Every MCP tool asks, except on trusted servers.

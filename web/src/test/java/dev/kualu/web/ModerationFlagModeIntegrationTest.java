@@ -39,7 +39,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "llm.base-url=http://localhost",
         "llm.api-key=test",
         "llm.model=test-model",
-        "agent.tools.exec.enabled=false",
         "agent.tools.websearch.enabled=false",
         "agent.moderation.enabled=true",
         "agent.moderation.mode=flag",

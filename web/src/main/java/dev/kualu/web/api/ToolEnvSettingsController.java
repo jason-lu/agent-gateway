@@ -19,8 +19,8 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * The caller's own tool credentials ({@code GH_TOKEN} and friends), injected into
- * that user's exec runs. Values are secrets: every response carries the
+ * The caller's own tool credentials. {@code GH_TOKEN} (or {@code GITHUB_TOKEN})
+ * enables that user's GitHub MCP server; other keys are stored but unused. Values are secrets: every response carries the
  * {@link #MASK} placeholder instead. A {@link #MASK} value in a request means
  * "keep what is stored".
  */

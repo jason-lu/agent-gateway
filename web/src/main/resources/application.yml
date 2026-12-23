@@ -93,21 +93,6 @@ agent:
       model: ${AGENT_MODERATION_LLM_MODEL:}
       timeout-ms: ${AGENT_MODERATION_LLM_TIMEOUT_MS:800}
   tools:
-    exec:
-      # Allows the model to run system commands through the exec tool.
-      enabled: ${AGENT_EXEC_ENABLED:true}
-      timeout-seconds: ${AGENT_EXEC_TIMEOUT:60}
-      output-limit: ${AGENT_EXEC_OUTPUT_LIMIT:8000}
-      # Legacy single-user working directory; ignored when workspaces-root is set.
-      workdir: ${AGENT_EXEC_WORKDIR:}
-      # Per-user isolation root: every account gets <root>/<owner>/ as its workdir
-      # resolution root, with its own CLI config dirs (GH_CONFIG_DIR,
-      # CLOUDSDK_CONFIG, …) and its own credentials (settings → 工具凭据).
-      # Strongly recommended for any deployment with more than one user.
-      workspaces-root: ${AGENT_EXEC_WORKSPACES_ROOT:}
-      # Extra config-location env entries (or retargets of the built-in ones);
-      # values support the {workspace} placeholder.
-      config-env: {}
     websearch:
       # Web search through the Tavily API (the model's web_search tool). The tool
       # is registered only when enabled AND an API key is present.
@@ -128,7 +113,8 @@ agent:
       servers: []
   # Sub-agents the chat can delegate to (spec agentscope-migration S2.11). Tools are
   # an allowlist intersected with the user's own tools; an agent with none left is
-  # not offered (coder needs exec). An empty list turns multi-agent off.
+  # not offered. No tool is named exec at the moment, so coder stays hidden until a
+  # sandboxed shell exists (spec react-agent-turn-loop S2.6). An empty list turns multi-agent off.
   sub-agents:
     - id: coder
       description: "Writes, runs and debugs code in the user's workspace; returns a summary of what it did and the result"

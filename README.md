@@ -54,10 +54,6 @@ Every user picks a concrete model in the chat window (`GET /api/v1/llm/models` l
 | Summary instruction | `AGENT_MEMORY_INSTRUCTION` | — | `agent.memory.instruction` (default: `summarize-instruction.txt`) |
 | Summary provider | `AGENT_MEMORY_SUMMARY_PROVIDER` | — | `agent.memory.summary-provider` (default: empty → chat default model) |
 | Summary model | `AGENT_MEMORY_SUMMARY_MODEL` | — | `agent.memory.summary-model` (default: empty → chat default model; set to a fast/cheap model) |
-| Exec tool | `AGENT_EXEC_ENABLED` | — | `agent.tools.exec.enabled` (default `true`) |
-| Exec timeout | `AGENT_EXEC_TIMEOUT` | — | `agent.tools.exec.timeout-seconds` (default `60`) |
-| Exec output limit | `AGENT_EXEC_OUTPUT_LIMIT` | — | `agent.tools.exec.output-limit` (default `8000`) |
-| Exec working dir | `AGENT_EXEC_WORKDIR` | — | `agent.tools.exec.workdir` (default: the process working directory) |
 | MCP client | `AGENT_MCP_ENABLED` | — | `agent.tools.mcp.enabled` (default `true`) |
 | MCP config file | `AGENT_MCP_CONFIG` | — | `agent.tools.mcp.config` (default `./mcp.json`) |
 | MCP call timeout | `AGENT_MCP_TIMEOUT` | — | `agent.tools.mcp.default-timeout-seconds` (default `60`) |
@@ -152,37 +148,25 @@ Thresholds are validated at startup: `keep-tokens >= 1` and `max-tokens > keep-t
 Every request through `SessionController` emits one `turn-timing` INFO line with the per-segment cost of that turn:
 
 ```
-turn-timing endpoint=send session=<id> total=2280ms load=120ms(sql=15,decode=105,chars=2150400,count=340) list=- compress=skipped(0ms,summaryChars=0) llm=1800ms(ttft=450ms,rounds=2) tools=61000ms(count=2:exec=45000,mcp_fetch=16000) persist=340ms(encode=120,write=220,chars=2252800)
+turn-timing endpoint=send session=<id> total=2280ms load=120ms(sql=15,decode=105,chars=2150400,count=340) list=- compress=skipped(0ms,summaryChars=0) llm=1800ms(ttft=450ms,rounds=2) tools=61000ms(count=2:web_search=45000,mcp_fetch=16000) persist=340ms(encode=120,write=220,chars=2252800)
 ```
 
-Segments that did not run print as `-`. Payload sizes are in characters (JSON length), not bytes. `tools` is the wall time of tool executions between model rounds (exec/MCP), aggregated per tool name — the gap between `total` and the segment sum is usually tools plus per-tool overhead. The same segments are recorded into Micrometer (`agent.turn.total|load|list|compress|llm|llm.ttft|tools|persist` timers, `agent.turn.tool` per tool name, `agent.turn.payload.read|write`, `agent.turn.messages`, `agent.turn.llm.rounds`, `agent.turn.tools.count` summaries) — tagged by `endpoint` (and `tool`) only, never by session. Metrics are served at `/actuator/metrics` and health at `/actuator/health`; `/actuator/**` (except health) requires the `ADMIN` role.
+Segments that did not run print as `-`. Payload sizes are in characters (JSON length), not bytes. `tools` is the wall time of tool executions between model rounds (built-in/MCP), aggregated per tool name — the gap between `total` and the segment sum is usually tools plus per-tool overhead. The same segments are recorded into Micrometer (`agent.turn.total|load|list|compress|llm|llm.ttft|tools|persist` timers, `agent.turn.tool` per tool name, `agent.turn.payload.read|write`, `agent.turn.messages`, `agent.turn.llm.rounds`, `agent.turn.tools.count` summaries) — tagged by `endpoint` (and `tool`) only, never by session. Metrics are served at `/actuator/metrics` and health at `/actuator/health`; `/actuator/**` (except health) requires the `ADMIN` role.
 
 Only the exact command names above are intercepted. Everything else is chat input — including absolute paths (`/usr/lib/jvm/jdk-21.0.5+11/bin/java`), fractions (`1/2`), and other text that contains `/`.
 
-## Exec tool
+## Tools
 
-The model can run system commands through the `exec` tool (OpenAI-style function calling). Both the CLI and the web gateway expose it; tool rounds run inside the turn and the tool results feed back to the model automatically.
+The model calls tools through OpenAI-style function calling. Tool rounds run inside the turn and the results feed back to the model automatically. Unknown tool names and failing tools are returned to the model as error text instead of aborting the turn.
 
-- **Windows** runs commands through `cmd.exe /c` (the console is switched to UTF-8 code page 65001 for the command); **Linux** and **macOS** use `/bin/sh -c`.
-- The result carries the exit code and the combined stdout/stderr. A command that overruns the timeout (default 60s) is killed — including its child processes — and reported as a timeout.
-- Output is truncated to the configured limit (default 8000 characters) so one command cannot flood the conversation.
-- The optional `workdir` argument runs the command in another directory (default: the process working directory).
-- At most 8 model calls run per user turn. Unknown tool names and failing tools are returned to the model as error text instead of aborting the turn.
-- Disable with `AGENT_EXEC_ENABLED=false` (CLI) or `agent.tools.exec.enabled=false` (web): requests then carry no tools at all.
+There is currently no built-in shell tool: the former `exec` tool was removed, and the `AGENT_EXEC_*` / `agent.tools.exec.*` settings no longer have any effect. The `coder` sub-agent needs a shell, so it is not offered either. Both are planned to return through a sandboxed MCP server.
 
-### Per-user workspaces and credentials (web)
+### Tool credentials (web)
 
-With `agent.tools.exec.workspaces-root` set (`AGENT_EXEC_WORKSPACES_ROOT`), every account gets its own workspace and its own execution environment — this is the mode to use for any deployment with more than one user:
+Each user can bind their own secrets under 设置 → 工具凭据 (`/api/v1/settings/tool-env`). Only the GitHub token is used at the moment:
 
-- **Workdir**: the `workdir` argument resolves inside `<root>/<owner>/` (created on demand). `..` segments and anything resolving outside the workspace are refused; absolute paths are accepted only when they stay inside it.
-- **CLI config isolation**: `GH_CONFIG_DIR`, `CLOUDSDK_CONFIG`, `AWS_*_FILE`, `GIT_CONFIG_GLOBAL`, `DOCKER_CONFIG`, `KUBECONFIG`, `AZURE_CONFIG_DIR`, `NPM_CONFIG_USERCONFIG` and the XDG four all point into the workspace, so `gh`/`gcloud`/`aws`/… config and cached credentials never cross users. Add or retarget entries via `agent.tools.exec.config-env` (values support `{workspace}`).
-- **Credentials**: each user binds their own secrets (e.g. `GH_TOKEN`) under 设置 → 工具凭据 (`/api/v1/settings/tool-env`). They are injected only into that user's runs — the shared process environment's `GH_TOKEN`/`GITHUB_TOKEN` and config-dir variables are stripped first, and a user with no token runs unauthenticated rather than falling back to a shared one. Values are also materialized to `<workspace>/.secrets/<KEY>` (private permissions) for file-based consumers such as `gcloud auth activate-service-account --key-file=.secrets/GCLOUD_SA_KEY`.
-- **GitHub MCP**: binding `GH_TOKEN` (or `GITHUB_TOKEN`) also synthesizes a personal `github` MCP server (same `mcp_github_*` tool names) authenticated with that token — unless the user defines their own `github` server under 设置 → MCP 服务器. The old shared `mcp.json` github server is retired on purpose: a deployment-level token gave every user the same GitHub identity.
-- Keys are validated: upper-case env names only, and managed variables (`PATH`, `HOME`, the config dirs above, loader/interpreter overrides) cannot be set per user.
-
-This is application-level isolation: commands still run as the service OS user, so it separates workdirs, config and credentials (and makes audit attribution correct) but does not defend against a deliberately malicious command reading outside its workspace.
-
-> **Security note:** the exec tool lets the model run arbitrary commands on the host. Keep the service on localhost and disable the tool when the gateway is reachable by users who should not have shell access.
+- Binding `GH_TOKEN` (or `GITHUB_TOKEN`) synthesizes a personal `github` MCP server (`mcp_github_*` tools) authenticated with that token — unless the user defines their own `github` server under 设置 → MCP 服务器. A shared `mcp.json` github server is not recommended: a deployment-level token gives every user the same GitHub identity.
+- Keys are validated: upper-case env names only, and managed variables (`PATH`, `HOME`, CLI config locations, loader/interpreter overrides) cannot be set.
 
 ## Web search
 
@@ -231,7 +215,7 @@ Tools are discovered at startup and refreshed on `notifications/tools/list_chang
 
 **Per-user servers** — web users can also add their own MCP servers under 头像菜单 → 设置 → MCP 服务器 (`/api/v1/settings/mcp-servers`), stored per account in `agent.user_mcp_servers` (or in memory with `agent.store=memory`). Credentials are personal and never leave the owner's tool set; the API only ever returns them masked (`••••••••` — resubmit the mask to keep a stored value, clear a field to drop the key). User-defined HTTP servers authenticate with static headers only (no OAuth — that flow opens a browser on the host and stays an operator concern); stdio servers run as local child processes, same trust level as below. A user server with the same name as a `mcp.json` entry overrides it for that user's turns only.
 
-> **Security note:** MCP servers are third-party code. A stdio server runs as a **local child process** (same trust level as the exec tool) and a remote server receives **your credentials** — configure only servers you trust. Remote URLs are forced to HTTPS (loopback excepted) so tokens never cross the network in plaintext. Tool results are untrusted input to the model (prompt-injection surface). Keep `mcp.json` files with secrets out of version control.
+> **Security note:** MCP servers are third-party code. A stdio server runs as a **local child process** (it can do anything the gateway's OS user can) and a remote server receives **your credentials** — configure only servers you trust. Remote URLs are forced to HTTPS (loopback excepted) so tokens never cross the network in plaintext. Tool results are untrusted input to the model (prompt-injection surface). Keep `mcp.json` files with secrets out of version control.
 
 ## Content moderation
 
@@ -523,7 +507,7 @@ module your.app {
 ./gradlew test
 ```
 
-Covers HTTP client, LLM config, the `ChatModelClient` contract on the AgentScope client (`ChatModelClientContractTest`: multimodal image content, SSE, the function-calling protocol, usage, stalls, cancellation and error paths), the model listing, the tool-call loop and the cross-platform exec tool (exit codes, timeout kill, output truncation, working directory), conversation memory, memory compression (layout, incremental summary, cut-point safety, failure handling), console commands, session store isolation, JWT login/security, and REST session/message APIs.
+Covers HTTP client, LLM config, the `ChatModelClient` contract on the AgentScope client (`ChatModelClientContractTest`: multimodal image content, SSE, the function-calling protocol, usage, stalls, cancellation and error paths), the model listing, the tool-call loop, conversation memory, memory compression (layout, incremental summary, cut-point safety, failure handling), console commands, session store isolation, JWT login/security, and REST session/message APIs.
 
 Persistence is covered by integration tests that run a real PostgreSQL via
 [io.zonky.test:embedded-postgres](https://github.com/zonkyio/embedded-postgres) — no Docker required.

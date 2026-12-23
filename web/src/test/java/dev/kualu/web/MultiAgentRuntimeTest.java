@@ -56,7 +56,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "agent.security.users[0].username=alice",
         "agent.security.users[0].password=password123",
         "agent.security.users[0].roles[0]=USER",
-        "agent.tools.exec.enabled=false",
         "agent.tools.mcp.enabled=false",
         "llm.base-url=http://localhost",
         "llm.api-key=test",
@@ -72,7 +71,7 @@ class MultiAgentRuntimeTest {
     /** Calls the fake {@code exec} received. */
     private static final List<String> EXEC_CALLS = new CopyOnWriteArrayList<>();
 
-    /** Stands in for exec, so the coder is offered without running real commands. */
+    /** Provides an {@code exec} tool, which the app no longer ships, so the coder is offered. */
     @TestConfiguration
     static class FakeExec {
         @Bean

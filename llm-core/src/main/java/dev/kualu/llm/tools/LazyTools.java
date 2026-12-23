@@ -18,7 +18,7 @@ import java.util.Objects;
  * full schema on demand instead of carrying every schema on every request.
  *
  * <p>Only MCP-provided tools ({@code mcp_} wire names, see
- * {@link dev.kualu.mcp.McpToolAdapter}) are deferred — the built-in exec,
+ * {@link dev.kualu.mcp.McpToolAdapter}) are deferred — the built-in
  * web_search and memory tools stay fully inlined because every round trip to
  * {@code load_tool_schema} costs one extra model call. The tool's name and
  * full description stay visible so the model can still pick the right tool;

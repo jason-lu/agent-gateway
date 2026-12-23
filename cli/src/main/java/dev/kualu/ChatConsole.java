@@ -25,7 +25,7 @@ import java.util.Objects;
  *
  * <p>Keeps a {@link ConversationMemory} so each turn sees prior context.
  * Use {@code /clear} to reset memory and {@code /history} to inspect it.
- * Tool calls (the exec tool) are run by {@link ToolLoop} inside the turn.
+ * Tool calls are run by {@link ToolLoop} inside the turn.
  */
 public class ChatConsole {
 
@@ -49,7 +49,7 @@ public class ChatConsole {
         this(client, in, out, streaming, compressor, List.of());
     }
 
-    /** @param tools tools the model may call (e.g. {@code ExecTool}); empty disables tool calling */
+    /** @param tools tools the model may call (e.g. {@code WebSearchTool}); empty disables tool calling */
     public ChatConsole(ChatModelClient client, BufferedReader in, PrintStream out, boolean streaming,
                        MemoryCompressor compressor, List<AgentTool> tools) {
         this(client, in, out, streaming, compressor, () -> tools);
