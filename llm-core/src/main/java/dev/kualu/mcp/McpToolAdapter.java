@@ -93,6 +93,16 @@ public final class McpToolAdapter implements AgentTool {
         }
     }
 
+    /** The configured name of the server this tool comes from. */
+    public String serverName() {
+        return serverName;
+    }
+
+    /** The tool's own name on its server; {@link #name()} is what the model sees. */
+    public String toolName() {
+        return tool.name();
+    }
+
     @Override
     public String name() {
         return exposedName;

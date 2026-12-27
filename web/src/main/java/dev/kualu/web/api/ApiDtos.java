@@ -315,4 +315,33 @@ public final class ApiDtos {
     public record UsageUserSummary(String username, long promptTokens, long completionTokens, long totalTokens,
             long reasoningTokens, long cachedTokens, String lastUsedAt) {
     }
+
+    /**
+     * The turn waits for the user's consent ({@code permission} event). Answered with
+     * {@code POST /sessions/{id}/permissions/{requestId}}.
+     *
+     * @param timeoutSeconds after this the calls count as denied
+     */
+    public record SsePermission(String requestId, List<SsePermissionCall> calls, long timeoutSeconds) {
+    }
+
+    /**
+     * One call to decide on. {@code arguments} is never shortened. {@code server} and {@code tool}
+     * are absent for a delegation to a sub-agent, which can't be allowed for good.
+     */
+    public record SsePermissionCall(String id, String name, String server, String tool, String arguments,
+            boolean alwaysOffered) {
+    }
+
+    /** One decision per call of the prompt. */
+    public record PermissionAnswerBody(List<PermissionDecision> decisions) {
+    }
+
+    /** @param decision {@code once}, {@code always} or {@code deny} */
+    public record PermissionDecision(String callId, String decision) {
+    }
+
+    /** @param scope {@code own} (the user's own server) or {@code shared} */
+    public record ToolGrantResponse(String scope, String server, String tool, String createdAt) {
+    }
 }

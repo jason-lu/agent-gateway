@@ -37,6 +37,19 @@ class McpJsonConfigTest {
     }
 
     @Test
+    void onlyAnExplicitTrueMakesAServerTrusted() {
+        List<McpServerConfig> servers = parse("""
+                {"mcpServers": {
+                  "office": {"command": "run-me", "trusted": true},
+                  "remote": {"url": "https://example.com/mcp", "trusted": false},
+                  "plain": {"command": "run-me"}
+                }}""");
+        assertEquals(List.of(true, false, false), servers.stream().map(McpServerConfig::trusted).toList());
+        assertThrows(McpException.class,
+                () -> parse("{\"mcpServers\": {\"a\": {\"command\": \"x\", \"trusted\": \"true\"}}}"));
+    }
+
+    @Test
     void parsesHttpEntryUnderServersKey() {
         List<McpServerConfig> servers = parse("""
                 {"servers": {"github": {

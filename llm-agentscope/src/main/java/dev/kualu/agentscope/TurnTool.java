@@ -3,6 +3,7 @@ package dev.kualu.agentscope;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.ToolCall;
 import dev.kualu.llm.tools.ToolLoop;
+import dev.kualu.llm.tools.ToolPermissions;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.permission.PermissionContextState;
@@ -26,8 +27,9 @@ final class TurnTool extends ToolBase {
 
     private final AgentTool tool;
     private final TurnRecorder recorder;
+    private final ToolPermissions permissions;
 
-    TurnTool(AgentTool tool, ToolSchema schema, TurnRecorder recorder) {
+    TurnTool(AgentTool tool, ToolSchema schema, TurnRecorder recorder, ToolPermissions permissions) {
         super(ToolBase.builder()
                 .name(schema.getName())
                 .description(schema.getDescription())
@@ -35,11 +37,23 @@ final class TurnTool extends ToolBase {
                 .concurrencySafe(false));
         this.tool = tool;
         this.recorder = recorder;
+        this.permissions = permissions;
     }
 
     @Override
     public Mono<PermissionDecision> checkPermissions(Map<String, Object> input, PermissionContextState context) {
-        return Mono.just(PermissionDecision.allow(getName()));
+        return Mono.fromCallable(() ->
+                asks() ? PermissionDecision.ask(getName()) : PermissionDecision.allow(getName()));
+    }
+
+    /** When in doubt, ask. */
+    private boolean asks() {
+        try {
+            return permissions.asks(getName());
+        } catch (RuntimeException ex) {
+            log.warn("permission check for tool '{}' failed; asking the user", getName(), ex);
+            return true;
+        }
     }
 
     @Override

@@ -13,6 +13,7 @@ import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.memory.ContextBreakdown;
+import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.llm.metrics.TurnTimings;
 import dev.kualu.llm.tools.ToolLoop;
@@ -27,6 +28,11 @@ import dev.kualu.web.llm.LlmSettingsService;
 import dev.kualu.web.memory.SemanticMemory;
 import dev.kualu.web.mcp.UserMcpRegistry;
 import dev.kualu.web.metrics.TurnMetrics;
+import dev.kualu.web.permission.InMemoryToolGrantStore;
+import dev.kualu.web.permission.PermissionChannel;
+import dev.kualu.web.permission.PermissionProperties;
+import dev.kualu.web.permission.ToolPermissionService;
+import dev.kualu.web.permission.TurnPermissions;
 import dev.kualu.web.session.ImageRef;
 import dev.kualu.web.session.Session;
 import dev.kualu.web.session.SessionStore;
@@ -39,6 +45,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -54,10 +61,15 @@ import java.util.function.Consumer;
  * Tool calls (built-in + MCP tools) are run by the {@link TurnRunner} inside the turn;
  * the tool list is re-read every turn so MCP tools can come and go.
  *
+ * <p>A turn holds {@link Session#turnLock()} from start to end, which can include
+ * minutes of waiting for the user's permission. It works on a copy of the session
+ * memory and publishes the result at the end, so reading the session never waits for
+ * a turn and only ever shows finished, moderated turns.
+ *
  * <p>Memory compression runs after the turn, on a background executor: the fold
- * plan is taken under the session lock, the summarisation call runs outside it
+ * plan is taken under the memory lock, the summarisation call runs outside any lock
  * (so a slow model cannot block the next turn), and the fold is applied under
- * the lock again. The turn that crosses the threshold therefore pays one
+ * the turn lock. The turn that crosses the threshold therefore pays one
  * uncompressed payload instead of waiting for the summariser.
  */
 @Service
@@ -80,6 +92,7 @@ public class ChatService {
     private final Executor compressExecutor;
     private final SubAgentDelegation subAgents;
     private final TurnLoop turnLoop;
+    private final ToolPermissionService toolPermissions;
 
     @Autowired
     public ChatService(
@@ -94,10 +107,11 @@ public class ChatService {
             SemanticMemory semanticMemory,
             TokenUsageStore tokenUsageStore,
             SubAgentDelegation subAgents,
-            LlmProperties llmProperties) {
+            LlmProperties llmProperties,
+            ToolPermissionService toolPermissions) {
         this(sessionStore, llmSettings, compressors, tools, mcpManagers, userMcpRegistries,
                 turnMetrics, moderation, newDaemonExecutor(), semanticMemory, tokenUsageStore, subAgents,
-                llmProperties.turnLoop());
+                llmProperties.turnLoop(), toolPermissions);
         log.info("chat turns run on {}", turnLoop);
     }
 
@@ -147,7 +161,9 @@ public class ChatService {
             TokenUsageStore tokenUsageStore) {
         this(sessionStore, llmSettings, compressors, tools, mcpManagers, userMcpRegistries,
                 turnMetrics, moderation, compressExecutor, semanticMemory, tokenUsageStore,
-                new SubAgentDelegation(SubAgentRegistry.empty(), MultiAgentLimits.DEFAULTS), TurnLoop.TOOL_LOOP);
+                new SubAgentDelegation(SubAgentRegistry.empty(), MultiAgentLimits.DEFAULTS), TurnLoop.TOOL_LOOP,
+                new ToolPermissionService(
+                        new PermissionProperties(true, Duration.ofMinutes(5)), new InMemoryToolGrantStore()));
     }
 
     /** Visible for tests: full control, sub-agent delegation and the turn loop included. */
@@ -164,9 +180,11 @@ public class ChatService {
             SemanticMemory semanticMemory,
             TokenUsageStore tokenUsageStore,
             SubAgentDelegation subAgents,
-            TurnLoop turnLoop) {
+            TurnLoop turnLoop,
+            ToolPermissionService toolPermissions) {
         this.subAgents = subAgents;
         this.turnLoop = turnLoop;
+        this.toolPermissions = toolPermissions;
         this.sessionStore = sessionStore;
         this.llmSettings = llmSettings;
         this.compressor = compressors.getIfAvailable();
@@ -251,8 +269,10 @@ public class ChatService {
      * shared {@code mcp.json} tools — minus any shared server the owner redefines
      * under the same name. The owner's semantic-memory tools ride along when the
      * feature is on. Re-read every turn so tools can come and go.
+     *
+     * @param permissions learns where each MCP tool comes from
      */
-    private List<AgentTool> toolsFor(String owner) {
+    private List<AgentTool> toolsFor(String owner, TurnPermissions permissions) {
         List<AgentTool> all = new ArrayList<>(staticTools.size());
         for (AgentTool tool : staticTools) {
             all.add(tool.forUser(owner));
@@ -263,11 +283,14 @@ public class ChatService {
         if (registry != null) {
             UserMcpRegistry.UserTools userTools = registry.toolsFor(owner);
             all.addAll(userTools.tools());
+            permissions.addOwn(userTools.tools());
             overridden = userTools.serverNames();
         }
         McpConnectionManager manager = mcpManagers.getIfAvailable();
         if (manager != null) {
-            all.addAll(manager.toolsExcluding(overridden));
+            List<AgentTool> shared = manager.toolsExcluding(overridden);
+            all.addAll(shared);
+            permissions.addShared(shared, manager.trustedServers());
         }
         return dev.kualu.llm.tools.LazyTools.wrap(all);
     }
@@ -278,14 +301,17 @@ public class ChatService {
      * is rebuilt per request — request-only, never stored.
      */
     private TurnRunner turnRunner(Session session, ChatModelClient client, String userContent) {
-        return turnRunner(session, client, userContent, null, null);
+        return turnRunner(session, client, userContent, null, null, null);
     }
 
+    /** @param channel asks the user about tool calls; {@code null} denies the calls that need it */
     private TurnRunner turnRunner(Session session, ChatModelClient client, String userContent,
-            Consumer<AgentEvent> onAgent, Consumer<ToolEvent> onTool) {
+            Consumer<AgentEvent> onAgent, Consumer<ToolEvent> onTool, PermissionChannel channel) {
         String owner = session.owner();
-        return turnLoop.runner(client, () -> withSubAgents(session, client, toolsFor(owner), onAgent, onTool),
-                () -> semanticMemory.preamble(owner, userContent));
+        TurnPermissions permissions = toolPermissions.forTurn(owner, session.id(), channel);
+        return turnLoop.runner(client,
+                () -> withSubAgents(session, client, toolsFor(owner, permissions), onAgent, onTool, permissions),
+                () -> semanticMemory.preamble(owner, userContent), permissions);
     }
 
     /**
@@ -295,7 +321,7 @@ public class ChatService {
      * to {@code onAgent} / {@code onTool} (P4.3).
      */
     private List<AgentTool> withSubAgents(Session session, ChatModelClient sessionClient, List<AgentTool> tools,
-            Consumer<AgentEvent> onAgent, Consumer<ToolEvent> onTool) {
+            Consumer<AgentEvent> onAgent, Consumer<ToolEvent> onTool, TurnPermissions permissions) {
         if (!subAgents.enabled()) {
             return tools;
         }
@@ -309,6 +335,7 @@ public class ChatService {
         if (delegates.isEmpty()) {
             return tools;
         }
+        permissions.addDelegations(delegates);
         List<AgentTool> all = new ArrayList<>(tools.size() + delegates.size());
         all.addAll(tools);
         all.addAll(delegates);
@@ -329,18 +356,22 @@ public class ChatService {
         // Captured up front: an inline compressor (tests) rebinds the thread-local
         // collector, but this reference keeps the turn's totals readable.
         TurnTimings collector = TurnTimings.current();
-        // ConversationMemory is not thread-safe; serialize turns per session.
-        synchronized (session.memory()) {
-            String effective = gateInput(session, content);
+        synchronized (session.turnLock()) {
+            ConversationMemory memory = workingCopy(session);
+            String effective = gateInput(session, memory, content);
             try {
                 // The tool loop commits the user turn, any tool rounds, and the reply.
-                String reply = turnRunner(session, client, effective).run(session.memory(), effective, images);
-                String finalReply = moderation.gateOutput(session.memory(), session.owner(), session.id(), reply);
-                persistAppendedQuietly(session);
+                String reply = turnRunner(session, client, effective).run(memory, effective, images);
+                String finalReply = moderation.gateOutput(memory, session.owner(), session.id(), reply);
+                publish(session, memory);
                 scheduleCompress(session);
                 return finalReply;
             } catch (LlmException ex) {
+                copyBack(session, memory);
                 throw new UpstreamLlmException(ex.getMessage(), ex);
+            } catch (RuntimeException ex) {
+                copyBack(session, memory);
+                throw ex;
             } finally {
                 recordTurnUsageQuietly(session, collector);
             }
@@ -349,21 +380,25 @@ public class ChatService {
 
     public String chatStream(Session session, String content, List<String> images, String providerId, String model,
             Consumer<String> onDelta, Consumer<ToolEvent> onTool) {
-        return chatStream(session, content, images, providerId, model, onDelta, onTool, null);
+        return chatStream(session, content, images, providerId, model, onDelta, onTool, null, null);
     }
 
     /**
      * Streamed turn. {@code onAgent} receives sub-agent delegation start/end
      * (spec S2.11); sub-agent tool calls arrive on {@code onTool} with
      * {@link ToolEvent#agentId()} set. Neither passes the moderation segment gate.
+     * {@code permissions} asks the user before tools run that need consent; without it
+     * those calls are denied.
      */
     public String chatStream(Session session, String content, List<String> images, String providerId, String model,
-            Consumer<String> onDelta, Consumer<ToolEvent> onTool, Consumer<AgentEvent> onAgent) {
+            Consumer<String> onDelta, Consumer<ToolEvent> onTool, Consumer<AgentEvent> onAgent,
+            PermissionChannel permissions) {
         ChatModelClient client = requireLlm(session.owner(), providerId, model);
         // See chat(): the inline compressor rebinds the thread-local, not this reference.
         TurnTimings collector = TurnTimings.current();
-        synchronized (session.memory()) {
-            String effective = gateInput(session, content);
+        synchronized (session.turnLock()) {
+            ConversationMemory memory = workingCopy(session);
+            String effective = gateInput(session, memory, content);
             // Segments are checked (and masked) before they reach the client; a
             // BLOCK finding aborts the run with ModerationBlockedException.
             var gate = moderation.enabled()
@@ -373,26 +408,26 @@ public class ChatService {
             try {
                 // Tool events are loop metadata, not model text: they bypass the
                 // moderation segment gate and reach the caller unchanged.
-                String reply = turnRunner(session, client, effective, onAgent, onTool)
-                        .run(session.memory(), effective, images, sink, onTool);
+                String reply = turnRunner(session, client, effective, onAgent, onTool, permissions)
+                        .run(memory, effective, images, sink, onTool);
                 if (gate != null) {
                     gate.finish();
                 }
-                String finalReply = moderation.gateOutput(session.memory(), session.owner(), session.id(), reply);
-                persistAppendedQuietly(session);
+                String finalReply = moderation.gateOutput(memory, session.owner(), session.id(), reply);
+                publish(session, memory);
                 scheduleCompress(session);
                 return finalReply;
             } catch (dev.kualu.llm.moderation.ModerationBlockedException ex) {
                 // Segment abort: the tool loop already committed the partial reply,
                 // so replace it with the standard refusal before persisting.
-                moderation.applyOutputBlock(session.memory(), session.owner(), session.id(), ex.hit());
-                persistAppendedQuietly(session);
+                moderation.applyOutputBlock(memory, session.owner(), session.id(), ex.hit());
+                publish(session, memory);
                 throw ex;
             } catch (RuntimeException ex) {
                 // Mid-stream failure (client disconnect, emitter timeout, upstream cut):
                 // the tool loop has already committed whatever happened, so the turn
                 // survives instead of being lost.
-                persistAppendedQuietly(session);
+                publish(session, memory);
                 throw ex instanceof LlmException llm
                         ? new UpstreamLlmException(llm.getMessage(), llm)
                         : ex;
@@ -402,15 +437,35 @@ public class ChatService {
         }
     }
 
+    /** What a turn works on. The caller holds the turn lock, so nobody changes the original meanwhile. */
+    private static ConversationMemory workingCopy(Session session) {
+        synchronized (session.memory()) {
+            return new ConversationMemory().replaceAll(session.memory().messages());
+        }
+    }
+
+    /** Makes a turn's result visible and durable. The caller holds the turn lock. */
+    private void publish(Session session, ConversationMemory turn) {
+        copyBack(session, turn);
+        persistAppendedQuietly(session);
+    }
+
+    /** On its own for a failed non-streamed turn: it stays in memory, and the next persist stores it. */
+    private static void copyBack(Session session, ConversationMemory turn) {
+        synchronized (session.memory()) {
+            session.memory().replaceAll(turn.messages());
+        }
+    }
+
     /**
-     * Input moderation under the session lock. On BLOCK the placeholder turn is
+     * Input moderation under the turn lock. On BLOCK the placeholder turn is
      * already in the memory; it is persisted before the exception propagates.
      */
-    private String gateInput(Session session, String content) {
+    private String gateInput(Session session, ConversationMemory memory, String content) {
         try {
-            return moderation.gateInput(session.memory(), session.owner(), session.id(), content);
+            return moderation.gateInput(memory, session.owner(), session.id(), content);
         } catch (dev.kualu.llm.moderation.ModerationBlockedException ex) {
-            persistAppendedQuietly(session);
+            publish(session, memory);
             throw ex;
         }
     }
@@ -570,7 +625,8 @@ public class ChatService {
      */
     public ContextStatsResponse contextStats(Session session) {
         synchronized (session.memory()) {
-            List<AgentTool> tools = toolsFor(session.owner());
+            List<AgentTool> tools = toolsFor(session.owner(),
+                    toolPermissions.forTurn(session.owner(), session.id(), null));
             List<ToolSpec> specs = tools.stream().map(ToolSpec::of).toList();
             List<ChatMessage> requestOnly = new ArrayList<>(2);
             if (!specs.isEmpty()) {
@@ -615,8 +671,9 @@ public class ChatService {
      * Best-effort compression after the turn: never on the user's critical path.
      * Two stages: bulky tool results are digested first, and the conversation is
      * folded into the summary only when that is not enough. Each stage snapshots
-     * its plan under the session lock, runs the summarisation call outside it,
-     * and applies (plus a persist) under the lock again.
+     * its plan under the memory lock, runs the summarisation call outside it,
+     * and applies (plus a persist) under the turn lock: a fold in the middle of a turn
+     * would be overwritten when that turn publishes its copy.
      */
     private void scheduleCompress(Session session) {
         if (compressor == null || !compressor.shouldCompress(session.memory())) {
@@ -634,7 +691,11 @@ public class ChatService {
         int summaryChars = 0;
         try {
             summaryChars += runToolDigest(session);
-            if (summaryChars > 0 && !compressor.stillOverThreshold(session.memory())) {
+            boolean over;
+            synchronized (session.memory()) {
+                over = compressor.stillOverThreshold(session.memory());
+            }
+            if (summaryChars > 0 && !over) {
                 fired = true;
             } else {
                 int foldChars = runFold(session);
@@ -666,9 +727,11 @@ public class ChatService {
                 return 0;
             }
             boolean applied;
-            synchronized (session.memory()) {
-                applied = compressor.applyToolDigest(session.memory(), plan, digests,
-                        "session=" + session.id());
+            synchronized (session.turnLock()) {
+                synchronized (session.memory()) {
+                    applied = compressor.applyToolDigest(session.memory(), plan, digests,
+                            "session=" + session.id());
+                }
                 if (applied) {
                     // Digests rewrite message contents in place: append-only
                     // persistence cannot express that, so rewrite the full list.
@@ -698,8 +761,10 @@ public class ChatService {
         }
         String summary = compressor.summarize(plan);
         boolean fired;
-        synchronized (session.memory()) {
-            fired = compressor.apply(session.memory(), plan, summary, "session=" + session.id());
+        synchronized (session.turnLock()) {
+            synchronized (session.memory()) {
+                fired = compressor.apply(session.memory(), plan, summary, "session=" + session.id());
+            }
             if (fired) {
                 // The fold marker moved mid-history: positional appends are
                 // invalid now, so this persists the full reshuffled list.

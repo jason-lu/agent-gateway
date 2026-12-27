@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -182,6 +183,17 @@ public final class McpConnectionManager implements AutoCloseable {
             }
         }
         return List.copyOf(tools);
+    }
+
+    /** Names of the servers whose tools may run without asking the user. */
+    public Set<String> trustedServers() {
+        Set<String> trusted = new HashSet<>();
+        for (Map.Entry<String, ServerConnection> entry : connections.entrySet()) {
+            if (entry.getValue().config.trusted()) {
+                trusted.add(entry.getKey());
+            }
+        }
+        return Set.copyOf(trusted);
     }
 
     /** Server name → connection up? Covers every configured server, connected or not. */

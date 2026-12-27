@@ -52,7 +52,7 @@ import java.util.regex.Pattern;
  * Only its final text returns, passed through the moderation gate and truncated.
  *
  * <p>Limits per orchestrator turn: at most {@code maxConcurrent} delegations at once
- * and one wall-clock budget shared by all of them. Sub-agents are never offered
+ * and one time budget shared by all of them, counted while a sub-agent runs. Sub-agents are never offered
  * delegate tools, so nesting stops at depth 1, within {@code maxDepth}. A delegation
  * ends early when the orchestrator thread is interrupted, the budget runs out, or an
  * event can't be delivered (the client went away): the subscription is cancelled,
@@ -104,6 +104,13 @@ public final class SubAgentDelegation {
         }
     }
 
+    /** A delegate tool as the permission check sees it: approving it approves what is inside. */
+    public interface Delegate extends AgentTool {
+
+        /** The tools the sub-agent may use; it runs them without asking. */
+        List<AgentTool> innerTools();
+    }
+
     private final SubAgentRegistry registry;
     private final MultiAgentLimits limits;
 
@@ -124,7 +131,7 @@ public final class SubAgentDelegation {
 
     /**
      * The delegate tools for one orchestrator turn. Call once per turn (the tool
-     * snapshot): the concurrency limit and the time budget start here.
+     * snapshot): the concurrency limit and the time budget belong to the turn.
      *
      * @param sessionTools the owner's tools this turn, without delegate tools
      */
@@ -149,19 +156,36 @@ public final class SubAgentDelegation {
     /** Per-turn shared state: limits, deadline, usage collector, sinks. */
     private static final class Turn {
         final Semaphore slots;
-        final long deadlineNanos;
+        final long budgetNanos;
+        /** Time used up by finished stretches of delegation, and the start of the current one. */
+        private long usedNanos;
+        private long runningSince;
+        private int running;
         final TurnTimings collector;
         final TurnContext context;
 
         Turn(MultiAgentLimits limits, TurnTimings collector, TurnContext context) {
             this.slots = new Semaphore(limits.maxConcurrent());
-            this.deadlineNanos = System.nanoTime() + limits.turnBudget().toNanos();
+            this.budgetNanos = limits.turnBudget().toNanos();
             this.collector = collector;
             this.context = context;
         }
 
-        long remainingNanos() {
-            return deadlineNanos - System.nanoTime();
+        /** The clock runs only while a sub-agent does, so waiting for the user costs nothing. */
+        synchronized long remainingNanos() {
+            return budgetNanos - usedNanos - (running > 0 ? System.nanoTime() - runningSince : 0);
+        }
+
+        synchronized void started() {
+            if (running++ == 0) {
+                runningSince = System.nanoTime();
+            }
+        }
+
+        synchronized void finished() {
+            if (--running == 0) {
+                usedNanos += System.nanoTime() - runningSince;
+            }
         }
     }
 
@@ -180,7 +204,7 @@ public final class SubAgentDelegation {
         }
     }
 
-    private static final class DelegateTool implements AgentTool {
+    private static final class DelegateTool implements Delegate {
 
         private final SubAgentDefinition definition;
         private final List<AgentTool> tools;
@@ -212,6 +236,11 @@ public final class SubAgentDelegation {
         }
 
         @Override
+        public List<AgentTool> innerTools() {
+            return tools;
+        }
+
+        @Override
         public String execute(String argumentsJson) {
             String task = task(argumentsJson);
             if (task == null) {
@@ -223,6 +252,7 @@ public final class SubAgentDelegation {
             if (!turn.slots.tryAcquire()) {
                 return "error: too many sub-agents running at once; wait for one to finish";
             }
+            turn.started();
             Run run = new Run();
             long started = System.nanoTime();
             log.info("sub-agent start: sessionId={} owner={} agentId={} runId={} taskChars={}",
@@ -234,6 +264,7 @@ public final class SubAgentDelegation {
                 result = run(task, run);
                 return result;
             } finally {
+                turn.finished();
                 turn.slots.release();
                 boolean failed = result == null || result.startsWith("error:");
                 log.info("sub-agent end: sessionId={} owner={} agentId={} runId={} outcome={} ms={} resultChars={}",

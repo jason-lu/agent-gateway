@@ -12,6 +12,7 @@ import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.metrics.TurnTimings;
+import dev.kualu.llm.tools.ToolPermissions;
 import dev.kualu.llm.tools.ToolLoop;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,7 +67,7 @@ class TurnRunnerContractTest {
     }
 
     private String run(TurnLoop loop, AgentTool... tools) {
-        return loop.runner(client(upstream), () -> List.of(tools), List::of)
+        return loop.runner(client(upstream), () -> List.of(tools), List::of, ToolPermissions.ALLOW_ALL)
                 .run(memory, "hi", List.of(), deltas::add, this::note);
     }
 
@@ -136,7 +137,7 @@ class TurnRunnerContractTest {
         upstream.reply(call(0, "c1", "search", "{}"));
         upstream.reply(text("done"));
 
-        assertEquals("done", loop.runner(client(upstream), () -> List.of(search), List::of)
+        assertEquals("done", loop.runner(client(upstream), () -> List.of(search), List::of, ToolPermissions.ALLOW_ALL)
                 .run(memory, "hi", null, null, null));
         assertEquals(List.of("user", "assistant", "tool", "assistant"), roles());
     }
@@ -147,7 +148,7 @@ class TurnRunnerContractTest {
         String image = "data:image/png;base64,AAAA";
         upstream.reply(text("a cat"));
 
-        loop.runner(client(upstream), List::of, List::of).run(memory, "what is this", List.of(image), null, null);
+        loop.runner(client(upstream), List::of, List::of, ToolPermissions.ALLOW_ALL).run(memory, "what is this", List.of(image), null, null);
 
         assertTrue(upstream.request(0).toString().contains(image));
         assertEquals(List.of(image), memory.messages().getFirst().images());
@@ -171,7 +172,8 @@ class TurnRunnerContractTest {
                 target.reply(text("done"));
                 ConversationMemory own = new ConversationMemory();
                 own.replaceAll(history);
-                loop.runner(client(target), () -> tools, () -> List.of(ChatMessage.system("【用户记忆】 likes tea")))
+                loop.runner(client(target), () -> tools, () -> List.of(ChatMessage.system("【用户记忆】 likes tea")),
+                        ToolPermissions.ALLOW_ALL)
                         .run(own, "second question", null, d -> { }, null);
                 JsonArray both = new JsonArray();
                 both.add(messagesAndTools(target.request(0)));
@@ -346,7 +348,7 @@ class TurnRunnerContractTest {
         upstream.reply(text("fine "), text("bad"), call(0, "c1", "search", "{}"));
 
         Exception thrown = assertThrows(IllegalStateException.class, () -> loop
-                .runner(client(upstream), () -> List.of(search), List::of)
+                .runner(client(upstream), () -> List.of(search), List::of, ToolPermissions.ALLOW_ALL)
                 .run(memory, "hi", null, delta -> {
                     if (delta.equals("bad")) {
                         throw blocked;
@@ -370,7 +372,7 @@ class TurnRunnerContractTest {
             upstream.reply(text("looking"), call(0, "c1", "search", "{}"), call(1, "c2", "search", "{}"));
 
             Exception thrown = assertThrows(IllegalStateException.class, () -> loop
-                    .runner(client(upstream), () -> List.of(search), List::of)
+                    .runner(client(upstream), () -> List.of(search), List::of, ToolPermissions.ALLOW_ALL)
                     .run(memory, "hi", null, null, event -> {
                         if (event.phase() == phase) {
                             throw gone;
@@ -395,7 +397,7 @@ class TurnRunnerContractTest {
         AtomicReference<Throwable> thrown = new AtomicReference<>();
         Thread turn = new Thread(() -> {
             try {
-                loop.runner(client(upstream), () -> List.of(search), List::of)
+                loop.runner(client(upstream), () -> List.of(search), List::of, ToolPermissions.ALLOW_ALL)
                         .run(memory, "hi", null, d -> { }, null);
             } catch (RuntimeException ex) {
                 thrown.set(ex);

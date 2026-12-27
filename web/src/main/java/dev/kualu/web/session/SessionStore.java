@@ -15,8 +15,8 @@ public interface SessionStore {
      * The process-canonical {@link Session} for {@code sessionId}, scoped to
      * {@code owner} (another owner's session reads as empty). Implementations
      * must return the same instance for the lifetime of the session — callers
-     * serialize turns with {@code synchronized (session.memory())}, which only
-     * works when everyone shares one memory object. Reads of stored rows happen
+     * serialize turns with {@link Session#turnLock()}, which only works when
+     * everyone shares one session object. Reads of stored rows happen
      * at first access; later calls reflect the live turns, not a re-read.
      */
     Optional<Session> find(String owner, String sessionId);

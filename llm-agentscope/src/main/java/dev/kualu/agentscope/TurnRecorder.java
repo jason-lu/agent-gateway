@@ -223,7 +223,8 @@ final class TurnRecorder {
         }
     }
 
-    private boolean isOver() {
+    /** Whether something ended the turn already, so nothing more should happen in it. */
+    synchronized boolean isOver() {
         return closed || failure != null;
     }
 

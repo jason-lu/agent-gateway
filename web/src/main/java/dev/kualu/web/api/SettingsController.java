@@ -4,6 +4,7 @@ import dev.kualu.web.api.ApiDtos.McpServerResponse;
 import dev.kualu.web.mcp.UserMcpRegistry;
 import dev.kualu.web.mcp.UserMcpServer;
 import dev.kualu.web.mcp.UserMcpServerStore;
+import dev.kualu.web.permission.ToolPermissionService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -40,10 +41,13 @@ public class SettingsController {
 
     private final UserMcpServerStore store;
     private final ObjectProvider<UserMcpRegistry> registries;
+    private final ToolPermissionService permissions;
 
-    public SettingsController(UserMcpServerStore store, ObjectProvider<UserMcpRegistry> registries) {
+    public SettingsController(UserMcpServerStore store, ObjectProvider<UserMcpRegistry> registries,
+            ToolPermissionService permissions) {
         this.store = store;
         this.registries = registries;
+        this.permissions = permissions;
     }
 
     @GetMapping
@@ -64,7 +68,7 @@ public class SettingsController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "server '" + server.name() + "' already exists");
         }
         store.save(owner, server);
-        invalidate(owner);
+        changed(owner, server.name());
         return toResponse(server, "unknown");
     }
 
@@ -76,7 +80,7 @@ public class SettingsController {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no such server: " + name));
         UserMcpServer server = toServer(body, owner, existing);
         store.save(owner, server);
-        invalidate(owner);
+        changed(owner, server.name());
         return toResponse(server, "unknown");
     }
 
@@ -87,7 +91,7 @@ public class SettingsController {
         if (!store.delete(owner, name)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no such server: " + name);
         }
-        invalidate(owner);
+        changed(owner, name);
     }
 
     /**
@@ -149,7 +153,9 @@ public class SettingsController {
         return registry == null ? Map.of() : registry.connectionStates(owner);
     }
 
-    private void invalidate(String owner) {
+    /** The name may now stand for another server, so what the user allowed on it is forgotten too. */
+    private void changed(String owner, String server) {
+        permissions.forgetOwnServer(owner, server);
         UserMcpRegistry registry = registries.getIfAvailable();
         if (registry != null) {
             registry.invalidate(owner);

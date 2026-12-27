@@ -44,7 +44,7 @@ public record McpProperties(
         return new SdkMcpSessionFactory();
     }
 
-    /** One inline server entry; fields mirror the {@code mcp.json} shapes. */
+    /** One inline server entry; fields mirror the {@code mcp.json} shapes, {@code trusted} included. */
     public record Server(
             String name,
             String transport,
@@ -55,7 +55,8 @@ public record McpProperties(
             Map<String, String> headers,
             String auth,
             String clientId,
-            List<String> scopes) {
+            List<String> scopes,
+            @DefaultValue("false") boolean trusted) {
 
         public Server {
             args = args == null ? List.of() : args;

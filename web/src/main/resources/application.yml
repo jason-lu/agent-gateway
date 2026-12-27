@@ -105,6 +105,12 @@ agent:
       output-limit: ${AGENT_WEBSEARCH_OUTPUT_LIMIT:8000}
       timeout-seconds: ${AGENT_WEBSEARCH_TIMEOUT:30}
       include-answer: ${AGENT_WEBSEARCH_INCLUDE_ANSWER:true}
+    permissions:
+      # The user is asked before an MCP tool runs, unless its shared server is marked
+      # "trusted": true in mcp.json. Only with llm.turn-loop=react-agent.
+      enabled: ${AGENT_PERMISSIONS_ENABLED:true}
+      # An unanswered prompt counts as denied after this long.
+      timeout: ${AGENT_PERMISSIONS_TIMEOUT:5m}
     mcp:
       # MCP client: servers come from mcp.json (primary) plus the inline override list.
       enabled: ${AGENT_MCP_ENABLED:true}
@@ -113,8 +119,8 @@ agent:
       output-limit: ${AGENT_MCP_OUTPUT_LIMIT:3000}
       refresh-seconds: ${AGENT_MCP_REFRESH:300}
       # Users with a shell sandbox, written by shell-runner/ops/sandbox.sh. Blank = no shell
-      # for anyone. Leave it blank in production until permission prompts exist
-      # (spec react-agent-turn-loop S2.6.1).
+      # for anyone. Use it with permission prompts (llm.turn-loop=react-agent), so that
+      # commands are approved first (spec react-agent-turn-loop S2.6.1).
       sandbox-users-file: ${AGENT_SANDBOX_USERS_FILE:}
       servers: []
   # Sub-agents the chat can delegate to (spec agentscope-migration S2.11). Tools are

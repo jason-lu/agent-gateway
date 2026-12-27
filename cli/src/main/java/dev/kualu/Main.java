@@ -1,5 +1,6 @@
 package dev.kualu;
 
+import dev.kualu.llm.tools.ToolPermissions;
 import dev.kualu.llm.AgentTool;
 import dev.kualu.llm.tools.WebSearchTool;
 import dev.kualu.agentscope.ChatModelClientFactory;
@@ -63,12 +64,16 @@ public class Main {
         McpConnectionManager mcp = mcpManager();
         List<AgentTool> staticTools = new ArrayList<>();
         staticTools.addAll(webSearchTools());
+        ConsolePermissions console = new ConsolePermissions(in, System.out);
+        boolean ask = Boolean.parseBoolean(envOr("AGENT_PERMISSIONS_ENABLED", "true"));
         try {
             new ChatConsole(chat, in, System.out, streaming, compressor, () -> {
                 List<AgentTool> all = new ArrayList<>(staticTools);
-                all.addAll(mcp.tools());
+                List<AgentTool> mcpTools = mcp.tools();
+                all.addAll(mcpTools);
+                console.offer(mcpTools, mcp.trustedServers());
                 return dev.kualu.llm.tools.LazyTools.wrap(all);
-            }, moderator, turnLoop).run();
+            }, moderator, turnLoop, ask ? console : ToolPermissions.ALLOW_ALL).run();
         } finally {
             mcp.close();
             chatClients.close();
