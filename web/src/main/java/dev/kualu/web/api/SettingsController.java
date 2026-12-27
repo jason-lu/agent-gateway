@@ -157,6 +157,9 @@ public class SettingsController {
     }
 
     private static String statusOf(UserMcpServer server, Map<String, UserMcpRegistry.ServerState> states) {
+        if (!server.supported()) {
+            return "unsupported";
+        }
         if (!server.enabled()) {
             return "disabled";
         }
