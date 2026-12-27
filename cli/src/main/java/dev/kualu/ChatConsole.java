@@ -8,6 +8,7 @@ import dev.kualu.llm.client.ChatModelClient;
 import dev.kualu.llm.LlmException;
 import dev.kualu.llm.memory.MemoryCompressor;
 import dev.kualu.llm.ToolCall;
+import dev.kualu.llm.tools.ToolPermissions;
 import dev.kualu.llm.tools.TurnRunner;
 
 import java.io.BufferedReader;
@@ -66,19 +67,23 @@ public class ChatConsole {
     public ChatConsole(ChatModelClient client, BufferedReader in, PrintStream out, boolean streaming,
                        MemoryCompressor compressor, java.util.function.Supplier<List<AgentTool>> tools,
                        dev.kualu.llm.moderation.ContentModerator moderator) {
-        this(client, in, out, streaming, compressor, tools, moderator, TurnLoop.TOOL_LOOP);
+        this(client, in, out, streaming, compressor, tools, moderator, TurnLoop.TOOL_LOOP, ToolPermissions.ALLOW_ALL);
     }
 
-    /** @param turnLoop which agent loop runs the turns ({@code AGENT_TURN_LOOP}) */
+    /**
+     * @param turnLoop    which agent loop runs the turns ({@code AGENT_TURN_LOOP})
+     * @param permissions asked before tool calls run; {@link TurnLoop#TOOL_LOOP} never asks
+     */
     public ChatConsole(ChatModelClient client, BufferedReader in, PrintStream out, boolean streaming,
                        MemoryCompressor compressor, java.util.function.Supplier<List<AgentTool>> tools,
-                       dev.kualu.llm.moderation.ContentModerator moderator, TurnLoop turnLoop) {
+                       dev.kualu.llm.moderation.ContentModerator moderator, TurnLoop turnLoop,
+                       ToolPermissions permissions) {
         this.client = Objects.requireNonNull(client, "client");
         this.in = Objects.requireNonNull(in, "in");
         this.out = Objects.requireNonNull(out, "out");
         this.memory = new ConversationMemory();
         this.compressor = compressor;
-        this.turnRunner = turnLoop.runner(client, tools, List::of);
+        this.turnRunner = turnLoop.runner(client, tools, List::of, permissions);
         this.moderator = moderator;
         this.streaming = streaming;
     }

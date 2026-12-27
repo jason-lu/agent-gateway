@@ -57,7 +57,8 @@ class MainChatClientTest {
                     Duration.ofSeconds(10)));
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             new ChatConsole(client, new BufferedReader(new StringReader("hi\n")),
-                    new PrintStream(bytes, true, StandardCharsets.UTF_8), true, null, List::of, null, turnLoop).run();
+                    new PrintStream(bytes, true, StandardCharsets.UTF_8), true, null, List::of, null, turnLoop,
+                    dev.kualu.llm.tools.ToolPermissions.ALLOW_ALL).run();
 
             String out = bytes.toString(StandardCharsets.UTF_8);
             assertTrue(out.contains("Hello from AgentScope"), out);

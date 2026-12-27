@@ -51,6 +51,9 @@ public final class TurnTimings {
     /** Sub-agent shares of the token sums above, by agent id (insertion order). */
     private final java.util.Map<String, TokenUsage> agentTokens = new java.util.LinkedHashMap<>();
 
+    private long permissionMs;
+    private int permissionPrompts;
+
     private boolean persistRecorded;
     private long persistEncodeMs;
     private long persistWriteMs;
@@ -208,6 +211,15 @@ public final class TurnTimings {
         tools.merge(name, new long[] {1, ms}, (a, b) -> new long[] {a[0] + b[0], a[1] + b[1]});
     }
 
+    /** Time the turn stood still waiting for the user to answer a permission prompt. */
+    public static void recordPermissionWait(long ms) {
+        TurnTimings t = BOUND.get();
+        if (t != null) {
+            t.permissionMs += ms;
+            t.permissionPrompts++;
+        }
+    }
+
     /** Session persist: JSON encode, DB write, payload size. */
     public static void recordPersist(long encodeMs, long writeMs, long chars) {
         TurnTimings t = BOUND.get();
@@ -315,6 +327,15 @@ public final class TurnTimings {
         return tokensRecorded ? lastPromptTokens : -1;
     }
 
+    /** Total time spent waiting for permission answers; part of {@link #totalMs()} only. */
+    public long permissionMs() {
+        return permissionMs;
+    }
+
+    public int permissionPrompts() {
+        return permissionPrompts;
+    }
+
     public boolean hasPersist() {
         return persistRecorded;
     }
@@ -373,6 +394,8 @@ public final class TurnTimings {
                 + " tokens=" + segment(tokensRecorded, "(prompt=" + tokenPrompt + ",completion=" + tokenCompletion
                         + ",reasoning=" + tokenReasoning + ",cached=" + tokenCached + ",ctx=" + lastPromptTokens + ")")
                 + " tools=" + toolsSegment()
+                + " permission=" + segment(permissionPrompts > 0,
+                        permissionMs + "ms(prompts=" + permissionPrompts + ")")
                 + " persist=" + segment(persistRecorded, persistMs() + "ms(encode=" + persistEncodeMs
                         + ",write=" + persistWriteMs + ",chars=" + persistChars + ")");
     }

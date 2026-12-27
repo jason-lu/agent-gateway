@@ -57,6 +57,8 @@ Every user picks a concrete model in the chat window (`GET /api/v1/llm/models` l
 | Summary provider | `AGENT_MEMORY_SUMMARY_PROVIDER` | — | `agent.memory.summary-provider` (default: empty → chat default model) |
 | Summary model | `AGENT_MEMORY_SUMMARY_MODEL` | — | `agent.memory.summary-model` (default: empty → chat default model; set to a fast/cheap model) |
 | MCP client | `AGENT_MCP_ENABLED` | — | `agent.tools.mcp.enabled` (default `true`) |
+| Tool permission prompts | `AGENT_PERMISSIONS_ENABLED` | — | `agent.tools.permissions.enabled` (default `true`; only with `AGENT_TURN_LOOP=react-agent`) |
+| Time to answer a prompt | `AGENT_PERMISSIONS_TIMEOUT` | — | `agent.tools.permissions.timeout` (default `5m`; no answer counts as no) |
 | MCP config file | `AGENT_MCP_CONFIG` | — | `agent.tools.mcp.config` (default `./mcp.json`) |
 | MCP call timeout | `AGENT_MCP_TIMEOUT` | — | `agent.tools.mcp.default-timeout-seconds` (default `60`) |
 | MCP output limit | `AGENT_MCP_OUTPUT_LIMIT` | — | `agent.tools.mcp.output-limit` (default `3000`) |
@@ -215,6 +217,8 @@ The primary configuration is the ecosystem-standard **`mcp.json`** (Claude Deskt
 
 Tools are discovered at startup and refreshed on `notifications/tools/list_changed` and periodically; a dropped connection is retried with capped exponential backoff. Each tool is exposed to the model as `mcp_<server>_<tool>` (the original name is used when calling the server). Tool results are truncated to the output limit and failures come back to the model as `error: …` text instead of aborting the turn.
 
+**Permission prompts** — with `AGENT_TURN_LOOP=react-agent`, the user is asked before an MCP tool runs: once, always or no. "Always" is stored per account and can be revoked under 设置 → 工具授权. Add `"trusted": true` to a server in `mcp.json` to let its tools run without asking. A user's own servers can't be trusted this way. The non-streaming endpoint can't ask, so there such calls are denied. Delegating to a sub-agent asks once for everything the sub-agent does.
+
 **Per-user servers** — web users can also add their own MCP servers under 头像菜单 → 设置 → MCP 服务器 (`/api/v1/settings/mcp-servers`), stored per account in `agent.user_mcp_servers` (or in memory with `agent.store=memory`). Credentials are personal and never leave the owner's tool set; the API only ever returns them masked (`••••••••` — resubmit the mask to keep a stored value, clear a field to drop the key). User-defined HTTP servers authenticate with static headers only (no OAuth — that flow opens a browser on the host and stays an operator concern). Only HTTP servers can be added here; stdio servers belong in the operator's `mcp.json`. A user server with the same name as a `mcp.json` entry overrides it for that user's turns only.
 
 > **Security note:** MCP servers are third-party code. A stdio server runs as a **local child process** (it can do anything the gateway's OS user can) and a remote server receives **your credentials** — configure only servers you trust. Remote URLs are forced to HTTPS (loopback excepted) so tokens never cross the network in plaintext. Tool results are untrusted input to the model (prompt-injection surface). Keep `mcp.json` files with secrets out of version control.
@@ -306,6 +310,8 @@ Forgot password (no session needed): `POST /api/v1/auth/forgot-password` with `{
 | GET | `/api/v1/sessions/{id}/messages/raw` | ADMIN | Raw message log (debug JSON export) |
 | GET | `/api/v1/sessions/{id}/context-stats` | USER | Estimated token breakdown of the context (prompts / history / tool calls / skill / MCP definitions) |
 | GET | `/api/v1/sessions/{id}/images/{imageId}` | USER | Stored message image (raw bytes) |
+| POST | `/api/v1/sessions/{id}/permissions/{requestId}` | USER | Answer a permission prompt: `{decisions: [{callId, decision: once\|always\|deny}]}` |
+| GET, DELETE | `/api/v1/settings/tool-permissions` | USER | Tools you always allow; delete one with `?scope=&server=&tool=` |
 | POST | `/api/v1/sessions/{id}/messages` | USER | `{content, images?, providerId?, model?}` → `{reply}` |
 | POST | `/api/v1/sessions/{id}/messages/stream` | USER | `{content, images?, providerId?, model?}` → SSE stream |
 | GET | `/api/v1/llm/models` | USER | Model picker: `{models, defaultChoice, selected}` |

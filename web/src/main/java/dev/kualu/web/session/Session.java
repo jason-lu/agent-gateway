@@ -14,6 +14,7 @@ public final class Session {
     private final String owner;
     private final Instant createdAt;
     private final ConversationMemory memory;
+    private final Object turnLock = new Object();
     private volatile String title;
 
     public Session(String id, String owner, Instant createdAt, ConversationMemory memory) {
@@ -49,8 +50,18 @@ public final class Session {
         this.title = title;
     }
 
+    /** Guarded by its own monitor. Hold it only for short reads and updates. */
     public ConversationMemory memory() {
         return memory;
+    }
+
+    /**
+     * Held for a whole turn, and by everything else that changes the memory. A turn can wait
+     * minutes for the user, so readers must not need this lock. Always taken before the
+     * memory's monitor, never the other way round.
+     */
+    public Object turnLock() {
+        return turnLock;
     }
 
     public int messageCount() {

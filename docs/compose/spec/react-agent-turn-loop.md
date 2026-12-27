@@ -107,25 +107,33 @@ Confirmed by R1 against AgentScope 2.0.5 (`ReActTurnSpikeTest`, one test per row
 **Flow.** The turn stays open while it waits; nothing half-finished is persisted.
 
 1. The agent stops with `PERMISSION_ASKING`. All calls from that round that need an answer are asked together.
-2. The runner calls `PermissionPrompter.ask(calls)`. Web sends an SSE event `permission` with `{requestId, calls: [{callId, tool, server, arguments}]}`.
-3. The user answers through `POST /api/v1/sessions/{id}/permissions/{requestId}` with `{decisions: [{callId, decision: once|always|deny, reason?}]}`. Only the session's owner may answer, and only once.
-4. The runner calls the agent again with `ConfirmResult`s. A denied call returns to the model as `Permission denied by user`, or the user's reason.
+2. The runner calls `PermissionPrompter.ask(calls)`. Web sends an SSE event `permission` with `{requestId, timeoutSeconds, calls: [{id, name, server, tool, arguments, alwaysOffered}]}`. The arguments are never shortened: the user must see everything they approve.
+3. The user answers through `POST /api/v1/sessions/{id}/permissions/{requestId}` with `{decisions: [{callId, decision: once|always|deny}]}`. Only the session's owner may answer, and only once.
+4. The runner calls the agent again with `ConfirmResult`s. A denied call returns to the model as `Permission denied by user`, or says that nobody answered or could be asked.
+
+**No free-text reason for a denial** (changed in R3). It would be user input that reaches the model without passing input moderation. The user can say why in the next message.
+
+**Mark a server as trusted** with `"trusted": true` in its `mcp.json` entry (or `trusted: true` in an inline `agent.tools.mcp.servers` entry). Only shared servers can have it.
+
+**A delegation can't be allowed for good**, because its tools can change later. Allowing the tools inside it has the same effect: a delegation whose tools don't ask doesn't ask either.
 
 While a round waits, none of its calls run, including those that don't ask. Arguments are checked against the schema only after the answer, so the user can be asked about a call that is then rejected. Accepted: it should be rare, and nothing runs. Broken JSON is rejected without asking.
 
 | Situation | Result |
 |---|---|
 | No answer within 5 minutes (configurable) | Denied; the turn continues |
-| Client disconnects | The turn is cancelled. A heartbeat every 15 s during the wait detects this |
+| Client disconnects | The turn is cancelled. A heartbeat every 5 s during the wait detects this, after about 10 s |
 | Non-streaming `POST /messages` | Can't ask, so denied |
-| CLI | Asks on the console: `y` / `n` / `always` |
+| CLI | Asks on the console: `y` / `n` / `always` (until the program ends). Control characters in the arguments are shown escaped |
 | Server restarts | The turn is lost, as with any restart mid-turn today |
 
-**Storage for "always allow":** a new table keyed by owner, server scope (shared or own), server and tool. Changing or deleting a user's own server clears its entries. Users can list and revoke entries in settings.
+**Storage for "always allow":** the table `agent.user_tool_grants` (V18), keyed by owner, server scope (shared or own), server and tool. Changing or deleting a user's own server clears its entries. Users can list and revoke entries in settings (`GET` / `DELETE /api/v1/settings/tool-permissions`). The table is read for every call, so an answer or a revocation counts at once, also in a running turn. If the read fails, the call asks.
 
-**Session lock.** A turn holds `synchronized (session.memory())`, and `history()` takes the same lock. A prompt would block reloading that chat for up to 5 minutes. R3 adds a separate turn lock, so the memory lock is held only for short reads and commits. The answer endpoint must take neither.
+**Session lock.** A turn holds `synchronized (session.memory())`, and `history()` takes the same lock. A prompt would block reloading that chat for up to 5 minutes. R3 adds a separate turn lock, so the memory lock is held only for short reads and commits. The answer endpoint takes neither.
 
-**Sub-agent budget.** The 300 s turn budget starts when the turn's tools are built, so waiting for an answer would use it up. The clock must start at the first delegation, or pause during prompts.
+The turn works on a copy of the memory and publishes it at the end, after output moderation. Without the copy, a reload could show or branch from a reply that moderation is about to replace. Memory compression applies its result under the turn lock, so a waiting prompt can delay the single compression thread by up to the prompt timeout. Accepted: compression is best effort.
+
+**Sub-agent budget.** The 300 s turn budget starts when the turn's tools are built, so waiting for an answer would use it up. The clock now runs only while a sub-agent does.
 
 **Single instance.** The answer must reach the JVM running the turn. The in-memory session locks already assume one instance.
 
@@ -230,7 +238,7 @@ The sandbox server is a new service to deploy, patch and monitor. That replaces 
 ### [S2.10] Rollout
 
 - `llm.turn-loop=tool-loop|react-agent` (env `AGENT_TURN_LOOP`), default `tool-loop`. Prompts exist only under `react-agent`.
-- `agent.tools.permissions.enabled` turns prompts off separately.
+- `agent.tools.permissions.enabled` (env `AGENT_PERMISSIONS_ENABLED`) turns prompts off separately. `agent.tools.permissions.timeout` (env `AGENT_PERMISSIONS_TIMEOUT`) is the time to answer, 5 minutes by default.
 - One week in production on `react-agent`, then flip the default, then delete `ToolLoop` and the switch.
 - `exec` is deleted ahead of the sandbox (decided 2026-12-23), so there is no shell and no `coder` in any environment, web or CLI, until X2.
 
@@ -269,8 +277,9 @@ Each phase is its own branch and PR; frontend work is a separate PR in `frontend
 - [x] **R2: runner behind the switch,** web and CLI, no prompts yet. One contract test runs against both loops (`TurnRunnerContractTest`); the differences are in `AgentScopeTurnRunnerTest`, and the full-stack delegation test runs once per loop.
   - [x] Also from R1: tool executor (S2.8); map upstream errors and missing tool-call ids to `LlmException` as `AgentScopeChatClient` does; quieten the `Toolkit` logger, which logs one INFO line per tool per turn.
 - [ ] **R3: permission prompts.**
-  - [ ] Policy, trusted-server flag, "always allow" table, SSE event, answer endpoint, turn lock, budget clock, CLI prompt.
-  - [ ] Frontend: prompt in the chat, list and revoke in settings.
+  - [x] Policy, trusted-server flag, "always allow" table, SSE event, answer endpoint, turn lock, budget clock, CLI prompt. The S2.5 tables are covered by `TurnPermissionPromptTest`, `ToolPermissionServiceTest`, `PermissionPromptIntegrationTest` and `ConsolePermissionsTest`.
+  - [x] Frontend: prompt in the chat, list and revoke in settings.
+  - [ ] Deployed. The frontend goes first: an old frontend ignores the `permission` event, so the calls would be denied after the timeout.
 - [ ] **R4: remove `ToolLoop`** after the trial.
 - [ ] **X1: sandbox server** (S2.6.1), module `shell-runner`.
   - [x] Runner, `run-limited.sh`, Dockerfile. `RunnerServerTest` uses the gateway's MCP client; `ShellToolTest` runs real commands and needs Linux.

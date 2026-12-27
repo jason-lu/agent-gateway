@@ -43,7 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>{@link #find} hands out one live {@link Session} per id for the lifetime of
  * the process (like {@link InMemorySessionStore}): concurrent requests must share
  * one {@link dev.kualu.llm.memory.ConversationMemory}, or the
- * {@code synchronized (session.memory())} around turns locks different objects and
+ * {@link Session#turnLock()} around turns locks different objects and
  * a slow memory-compress rewrite can wipe turns a parallel request just appended.
  * The database stays the durability layer; the map is identity, not a cache of
  * rows, so external row edits are not picked up by a live session.

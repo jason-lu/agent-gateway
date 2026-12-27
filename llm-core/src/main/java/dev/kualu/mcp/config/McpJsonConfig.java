@@ -26,7 +26,8 @@ import java.util.regex.Pattern;
  * a top-level {@code mcpServers} or {@code servers} map of named entries. Stdio
  * entries carry {@code command}/{@code args}/{@code env}; HTTP entries carry
  * {@code type:"http", url, headers}. Strings support {@code ${ENV}} and
- * {@code ${input:id}} placeholders (the latter reads {@code INPUT_ID}).
+ * {@code ${input:id}} placeholders (the latter reads {@code INPUT_ID}). Our own addition is
+ * {@code "trusted": true}: that server's tools run without asking the user.
  */
 public final class McpJsonConfig {
 
@@ -83,10 +84,24 @@ public final class McpJsonConfig {
             if (!entry.getValue().isJsonObject()) {
                 throw new McpException("mcp server '" + entry.getKey() + "' must be an object");
             }
-            McpServerConfig config = parseServer(entry.getKey(), entry.getValue().getAsJsonObject(), env);
+            JsonObject body = entry.getValue().getAsJsonObject();
+            McpServerConfig config = parseServer(entry.getKey(), body, env)
+                    .withTrusted(parseTrusted(entry.getKey(), body));
             parsed.put(config.name(), config);
         }
         return List.copyOf(parsed.values());
+    }
+
+    /** {@code "trusted": true} lets the server's tools run without a permission prompt. */
+    private static boolean parseTrusted(String name, JsonObject entry) {
+        JsonElement trusted = entry.get("trusted");
+        if (trusted == null) {
+            return false;
+        }
+        if (!trusted.isJsonPrimitive() || !trusted.getAsJsonPrimitive().isBoolean()) {
+            throw new McpException("mcp server '" + name + "': trusted must be true or false");
+        }
+        return trusted.getAsBoolean();
     }
 
     private static McpServerConfig parseServer(String name, JsonObject entry, Map<String, String> environment) {

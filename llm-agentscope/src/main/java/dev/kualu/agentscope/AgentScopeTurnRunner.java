@@ -8,10 +8,16 @@ import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.metrics.TurnTimings;
 import dev.kualu.llm.tools.ToolLoop;
+import dev.kualu.llm.tools.ToolPermissions;
 import dev.kualu.llm.tools.TurnRunner;
 import io.agentscope.core.ReActAgent;
+import io.agentscope.core.event.ConfirmResult;
+import io.agentscope.core.message.GenerateReason;
 import io.agentscope.core.message.MessageMetadataKeys;
 import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.ToolCallState;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.message.UserMessage;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.tool.ToolkitConfig;
@@ -38,6 +44,10 @@ import java.util.function.Supplier;
  * the only source of history. {@link TurnRecorder} collects what happened, and the turn is
  * committed once at the end, under the same memory contract as {@link ToolLoop}.
  *
+ * <p>When calls need the user's consent, the agent stops before running any call of that round.
+ * The turn thread then asks through {@link ToolPermissions} and calls the agent again with the
+ * answers.
+ *
  * <p>Differences from {@code ToolLoop} (spec S2.3): the round limit ends with a wrap-up answer
  * instead of an error, a blank answer is asked again, and tool arguments are checked against
  * their schema before the tool runs.
@@ -56,24 +66,27 @@ public final class AgentScopeTurnRunner implements TurnRunner {
     private final AgentScopeChatClient client;
     private final Supplier<List<AgentTool>> tools;
     private final Supplier<List<ChatMessage>> requestPreamble;
+    private final ToolPermissions permissions;
     private final int maxRounds;
 
     /**
      * @param tools           supplies the tool list; evaluated once per {@code run}
      * @param requestPreamble request-only system messages placed after the tool policy and
      *                        before the conversation; evaluated once per {@code run}
+     * @param permissions     asked before tool calls run
      */
     public AgentScopeTurnRunner(AgentScopeChatClient client, Supplier<List<AgentTool>> tools,
-            Supplier<List<ChatMessage>> requestPreamble) {
-        this(client, tools, requestPreamble, ToolLoop.DEFAULT_MAX_ROUNDS);
+            Supplier<List<ChatMessage>> requestPreamble, ToolPermissions permissions) {
+        this(client, tools, requestPreamble, permissions, ToolLoop.DEFAULT_MAX_ROUNDS);
     }
 
-    /** @param maxRounds model calls before the wrap-up answer */
+    /** @param maxRounds model calls before the wrap-up answer; each answered prompt starts a new count */
     AgentScopeTurnRunner(AgentScopeChatClient client, Supplier<List<AgentTool>> tools,
-            Supplier<List<ChatMessage>> requestPreamble, int maxRounds) {
+            Supplier<List<ChatMessage>> requestPreamble, ToolPermissions permissions, int maxRounds) {
         this.client = Objects.requireNonNull(client, "client");
         this.tools = Objects.requireNonNull(tools, "tools");
         this.requestPreamble = Objects.requireNonNull(requestPreamble, "requestPreamble");
+        this.permissions = Objects.requireNonNull(permissions, "permissions");
         this.maxRounds = maxRounds;
     }
 
@@ -101,7 +114,7 @@ public final class AgentScopeTurnRunner implements TurnRunner {
 
         Toolkit toolkit = new Toolkit(ToolkitConfig.builder().executorService(TOOL_THREADS).build());
         for (ToolSchema schema : schemas) {
-            toolkit.registerAgentTool(new TurnTool(toolSet.get(schema.getName()), schema, recorder));
+            toolkit.registerAgentTool(new TurnTool(toolSet.get(schema.getName()), schema, recorder, permissions));
         }
         ReActAgent agent = ReActAgent.builder()
                 .name("assistant")
@@ -112,23 +125,67 @@ public final class AgentScopeTurnRunner implements TurnRunner {
                 .toolExecutionConfig(AgentScopeChatClient.NO_RETRY_NO_CAP)
                 .build();
 
-        await(agent, request.getLast(), recorder);
+        Msg input = request.getLast();
+        while (input != null) {
+            Msg reply = await(agent, input, recorder);
+            input = reply != null && reply.getGenerateReason() == GenerateReason.PERMISSION_ASKING
+                    ? askUser(reply, recorder) : null;
+        }
         recorder.close();
         recorder.commitTo(memory, userTurn);
         return recorder.replyOrThrow();
     }
 
-    /** Waits for the agent. Every way it can fail ends up in the recorder. */
-    private static void await(ReActAgent agent, Msg user, TurnRecorder recorder) {
+    /**
+     * Gets the user's answers for the calls the agent stopped at.
+     *
+     * @return the message that lets the agent go on, or {@code null} if the turn is over
+     */
+    private Msg askUser(Msg stopped, TurnRecorder recorder) {
+        if (recorder.isOver()) {
+            return null;
+        }
+        long started = System.nanoTime();
+        try {
+            List<ToolUseBlock> asking = stopped.getContentBlocks(ToolUseBlock.class).stream()
+                    .filter(use -> use.getState() == ToolCallState.ASKING)
+                    .toList();
+            List<ToolPermissions.Answer> answers =
+                    permissions.ask(asking.stream().map(AgentScopeChatClient::toToolCall).toList());
+            if (asking.isEmpty() || answers.size() != asking.size()) {
+                throw new IllegalStateException(
+                        answers.size() + " permission answers for " + asking.size() + " calls");
+            }
+            List<ConfirmResult> results = new ArrayList<>();
+            for (int i = 0; i < asking.size(); i++) {
+                ToolPermissions.Answer answer = answers.get(i);
+                results.add(new ConfirmResult(answer.allowed(), asking.get(i), null, answer.reason()));
+            }
+            return UserMessage.builder().metadata(Map.of(Msg.METADATA_CONFIRM_RESULTS, results)).build();
+        } catch (RuntimeException | Error ex) {
+            recorder.fail(ex);
+            return null;
+        } finally {
+            TurnTimings.recordPermissionWait((System.nanoTime() - started) / 1_000_000);
+        }
+    }
+
+    /**
+     * Waits for the agent. Every way it can fail ends up in the recorder.
+     *
+     * @return the agent's reply, or {@code null} if it failed
+     */
+    private static Msg await(ReActAgent agent, Msg input, TurnRecorder recorder) {
         CompletableFuture<Msg> future = null;
         try {
-            future = agent.call(List.of(user)).toFuture();
+            future = agent.call(List.of(input)).toFuture();
             Msg reply = future.get();
             if (reply != null && reply.getMetadata() != null
                     && reply.getMetadata().containsKey(MessageMetadataKeys.SUMMARY_FAILED)) {
                 // The agent turns a failed wrap-up into reply text; it is not an answer.
                 recorder.fail(new LlmException("LLM request failed: " + reply.getTextContent()));
             }
+            return reply;
         } catch (InterruptedException ex) {
             // Stopped first, so a tool woken by the cancellation can't report a result any more.
             recorder.stop();
@@ -140,6 +197,7 @@ public final class AgentScopeTurnRunner implements TurnRunner {
         } catch (RuntimeException ex) {
             recorder.fail(AgentScopeChatClient.translate(ex));
         }
+        return null;
     }
 
     /** {@code [tool policy][preamble][conversation][user turn]}, as {@link ToolLoop} sends it. */

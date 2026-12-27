@@ -110,6 +110,22 @@ public class AppConfig {
 
     @Bean
     @ConditionalOnProperty(name = "agent.store", havingValue = "memory")
+    public dev.kualu.web.permission.ToolGrantStore inMemoryToolGrantStore() {
+        return new dev.kualu.web.permission.InMemoryToolGrantStore();
+    }
+
+    /** Permission prompts for chat turns (spec react-agent-turn-loop S2.5). */
+    @Bean
+    public dev.kualu.web.permission.ToolPermissionService toolPermissionService(
+            dev.kualu.web.permission.PermissionProperties properties,
+            dev.kualu.web.permission.ToolGrantStore grants) {
+        log.info("tool permission prompts configured: enabled={}, timeout={}s",
+                properties.enabled(), properties.timeout().toSeconds());
+        return new dev.kualu.web.permission.ToolPermissionService(properties, grants);
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "agent.store", havingValue = "memory")
     public dev.kualu.web.tools.UserToolEnvStore inMemoryUserToolEnvStore() {
         return new dev.kualu.web.tools.InMemoryUserToolEnvStore();
     }
@@ -480,7 +496,7 @@ public class AppConfig {
         if (authMode != null) {
             config = config.withAuthMode(authMode);
         }
-        return config.withOAuthClient(inline.clientId(), inline.scopes());
+        return config.withOAuthClient(inline.clientId(), inline.scopes()).withTrusted(inline.trusted());
     }
 
     private static AccessDeniedHandler accessDeniedHandler(ObjectMapper objectMapper) {

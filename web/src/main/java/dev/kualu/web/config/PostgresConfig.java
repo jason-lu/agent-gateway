@@ -106,6 +106,11 @@ public class PostgresConfig {
     }
 
     @Bean
+    public dev.kualu.web.permission.ToolGrantStore toolGrantStore(JdbcTemplate jdbc) {
+        return new dev.kualu.web.permission.PostgresToolGrantStore(jdbc);
+    }
+
+    @Bean
     public dev.kualu.web.tools.UserToolEnvStore userToolEnvStore(JdbcTemplate jdbc) {
         return new dev.kualu.web.tools.PostgresUserToolEnvStore(jdbc);
     }

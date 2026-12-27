@@ -2,6 +2,8 @@ package dev.kualu.web;
 
 import dev.kualu.web.mcp.UserMcpServer;
 import dev.kualu.web.mcp.UserMcpServerStore;
+import dev.kualu.web.permission.ToolGrant;
+import dev.kualu.web.permission.ToolGrantStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -46,6 +48,9 @@ class UserMcpSettingsIntegrationTest {
 
     @Autowired
     private UserMcpServerStore store;
+
+    @Autowired
+    private ToolGrantStore grants;
 
     @Test
     void listRequiresAuth() throws Exception {
@@ -161,6 +166,37 @@ class UserMcpSettingsIntegrationTest {
                                  "env":{},"headers":{"NEVER_STORED":"••••••••"},"enabled":true}
                                 """))
                 .andExpect(status().isBadRequest());
+    }
+
+    /** The user said yes to the old server, not to whatever the name points at now. */
+    @Test
+    void changingAServerForgetsItsPermissions() throws Exception {
+        String token = login("alice");
+        createServer(token, "allowed-one", "TOKEN", "v");
+        grants.add("alice", new ToolGrant(ToolGrant.Scope.OWN, "allowed-one", "tools/run"));
+        grants.add("alice", new ToolGrant(ToolGrant.Scope.SHARED, "allowed-one", "tools/run"));
+
+        mockMvc.perform(put("/api/v1/settings/mcp-servers/allowed-one")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"allowed-one","transport":"http","url":"http://127.0.0.1:2/mcp","args":[],
+                                 "env":{},"headers":{},"enabled":true}
+                                """))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/settings/tool-permissions").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].scope").value("shared"));
+
+        for (int expected : new int[] {204, 404}) {
+            mockMvc.perform(delete("/api/v1/settings/tool-permissions")
+                            .param("scope", "shared").param("server", "allowed-one").param("tool", "tools/run")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().is(expected));
+        }
+        mockMvc.perform(get("/api/v1/settings/tool-permissions")).andExpect(status().isUnauthorized());
     }
 
     @Test

@@ -429,6 +429,17 @@ class SubAgentDelegationTest {
         assertTrue(delegate.execute(task("again")).startsWith("error: the time budget"));
     }
 
+    /** The user may take minutes to approve a delegation. */
+    @Test
+    void waitingBeforeADelegationCostsNoBudget() throws Exception {
+        AgentScopeChatClient client = client();
+        AgentTool delegate = only(delegation(new MultiAgentLimits(2, 3, Duration.ofMillis(500)))
+                .toolsFor(List.of(new FakeTool("exec")), def -> client, t -> t));
+        Thread.sleep(700);
+        streams.add(HANG);
+        assertEquals("error: sub-agent 'coder' ran out of the turn's time budget", delegate.execute(task("job")));
+    }
+
     @Test
     void interruptingTheOrchestratorCancelsTheSubAgent() throws Exception {
         AgentScopeChatClient client = client();

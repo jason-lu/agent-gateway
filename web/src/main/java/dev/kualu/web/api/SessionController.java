@@ -11,6 +11,8 @@ import dev.kualu.web.api.ApiDtos.SseDelta;
 import dev.kualu.web.api.ApiDtos.SseDone;
 import dev.kualu.web.api.ApiDtos.SseError;
 import dev.kualu.web.api.ApiDtos.SseModeration;
+import dev.kualu.web.api.ApiDtos.SsePermission;
+import dev.kualu.web.api.ApiDtos.SsePermissionCall;
 import dev.kualu.web.api.ApiDtos.SseAgent;
 import dev.kualu.web.api.ApiDtos.SseTool;
 import dev.kualu.llm.ToolEvent;
@@ -19,6 +21,8 @@ import dev.kualu.web.chat.ChatService;
 import dev.kualu.web.chat.LlmNotConfiguredException;
 import dev.kualu.web.chat.SessionNotFoundException;
 import dev.kualu.web.metrics.TurnMetrics;
+import dev.kualu.web.permission.PermissionChannel;
+import dev.kualu.web.permission.PermissionPrompt;
 import dev.kualu.web.session.Session;
 import dev.kualu.web.session.SessionStore;
 import org.slf4j.Logger;
@@ -286,7 +290,7 @@ public class SessionController {
                     } catch (Exception ex) {
                         throw new IllegalStateException("SSE send failed", ex);
                     }
-                });
+                }, new SsePermissionChannel(emitter));
                 emitter.send(SseEmitter.event().name("done").data(new SseDone(reply, timings.tokenUsage())));
                 emitter.complete();
             } catch (dev.kualu.llm.moderation.ModerationBlockedException ex) {
@@ -337,6 +341,35 @@ public class SessionController {
         // releases the servlet thread's slot.
         TurnTimings.clear();
         return emitter;
+    }
+
+    /** Puts permission prompts on the turn's own stream; the answer comes in as a separate request. */
+    private record SsePermissionChannel(SseEmitter emitter) implements PermissionChannel {
+
+        @Override
+        public void prompt(PermissionPrompt prompt) {
+            send(SseEmitter.event().name("permission").data(new SsePermission(
+                    prompt.requestId(),
+                    prompt.calls().stream()
+                            .map(call -> new SsePermissionCall(call.callId(), call.name(), call.server(),
+                                    call.tool(), call.arguments(), call.alwaysOffered()))
+                            .toList(),
+                    prompt.timeout().toSeconds())));
+        }
+
+        /** A comment line: clients ignore it, and writing it fails once the client is gone. */
+        @Override
+        public void keepAlive() {
+            send(SseEmitter.event().comment("waiting for permission"));
+        }
+
+        private void send(SseEmitter.SseEventBuilder event) {
+            try {
+                emitter.send(event);
+            } catch (Exception ex) {
+                throw new IllegalStateException("SSE send failed", ex);
+            }
+        }
     }
 
     private Session requireSession(String username, String id) {

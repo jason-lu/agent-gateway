@@ -7,6 +7,7 @@ import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.metrics.TurnTimings;
+import dev.kualu.llm.tools.ToolPermissions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,7 +52,7 @@ class AgentScopeTurnRunnerTest {
     private AgentScopeTurnRunner runner(int maxRounds, AgentTool... tools) {
         return new AgentScopeTurnRunner(new AgentScopeChatClient(
                 new LlmConfig(upstream.baseUrl(), "test-key", "test-model", Duration.ofSeconds(10))),
-                () -> List.of(tools), List::of, maxRounds);
+                () -> List.of(tools), List::of, ToolPermissions.ALLOW_ALL, maxRounds);
     }
 
     private List<String> stored() {
