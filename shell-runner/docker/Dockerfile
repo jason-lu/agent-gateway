@@ -1,0 +1,29 @@
+# Build from the agent/ directory:
+#   ./gradlew :shell-runner:installDist
+#   docker build -f shell-runner/docker/Dockerfile -t agent-shell shell-runner
+FROM eclipse-temurin:25-jre-noble
+
+# Software that needs apt belongs here: users have no root in the container.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash build-essential ca-certificates curl file git jq less nodejs npm openssh-client \
+        procps python3 python3-pip python3-venv ripgrep unzip wget zip \
+    && rm -rf /var/lib/apt/lists/* \
+    && (userdel --remove ubuntu 2>/dev/null || true) \
+    && useradd --uid 1000 --create-home --shell /bin/bash agent
+
+COPY build/install/shell-runner/lib /opt/shell-runner/lib
+COPY docker/run-limited.sh /opt/shell-runner/run-limited.sh
+
+# Installs without root land in the home directory, which is mounted from the host's disk.
+ENV HOME=/home/agent \
+    LANG=C.UTF-8 \
+    NPM_CONFIG_PREFIX=/home/agent/.local \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PATH=/home/agent/.local/bin:/opt/java/openjdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+USER agent
+WORKDIR /home/agent
+EXPOSE 8900
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD curl -fsS http://127.0.0.1:8900/health || exit 1
+CMD ["java", "-Xmx96m", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-cp", "/opt/shell-runner/lib/*", "dev.kualu.shellrunner.ShellRunner"]

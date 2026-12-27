@@ -17,6 +17,7 @@ A modular Java LLM toolkit: shared core library, interactive CLI chat, and a Spr
 agent/
   llm-core/          # library: dev.kualu.http + dev.kualu.llm (JPMS: dev.kualu.agent)
   llm-agentscope/    # AgentScope-backed chat client, MCP SDK stack, sub-agents (classpath)
+  shell-runner/      # one user's shell as an MCP server; runs only inside a sandbox container
   cli/               # terminal entry: dev.kualu.Main
   web/               # Spring Boot web gateway
   docs/compose/spec/ # feature specs
