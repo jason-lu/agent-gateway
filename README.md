@@ -161,7 +161,7 @@ Only the exact command names above are intercepted. Everything else is chat inpu
 
 The model calls tools through OpenAI-style function calling. Tool rounds run inside the turn and the results feed back to the model automatically. Unknown tool names and failing tools are returned to the model as error text instead of aborting the turn.
 
-There is currently no built-in shell tool: the former `exec` tool was removed, and the `AGENT_EXEC_*` / `agent.tools.exec.*` settings no longer have any effect. The `coder` sub-agent needs a shell, so it is not offered either. Both are planned to return through a sandboxed MCP server.
+**Shell** — users can get a shell in a sandbox: one container per user, whose home directory is a folder on the server's disk. An operator sets it up with `shell-runner/ops/sandbox.sh` and points `AGENT_SANDBOX_USERS_FILE` at the users file it writes. Those users get the tool `mcp_sandbox_shell` and the `coder` sub-agent; without the setting nobody has a shell. The former `exec` tool is gone, and the `AGENT_EXEC_*` / `agent.tools.exec.*` settings no longer have any effect.
 
 ### Tool credentials (web)
 

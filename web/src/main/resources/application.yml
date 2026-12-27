@@ -112,18 +112,21 @@ agent:
       default-timeout-seconds: ${AGENT_MCP_TIMEOUT:60}
       output-limit: ${AGENT_MCP_OUTPUT_LIMIT:3000}
       refresh-seconds: ${AGENT_MCP_REFRESH:300}
+      # Users with a shell sandbox, written by shell-runner/ops/sandbox.sh. Blank = no shell
+      # for anyone. Leave it blank in production until permission prompts exist
+      # (spec react-agent-turn-loop S2.6.1).
+      sandbox-users-file: ${AGENT_SANDBOX_USERS_FILE:}
       servers: []
   # Sub-agents the chat can delegate to (spec agentscope-migration S2.11). Tools are
   # an allowlist intersected with the user's own tools; an agent with none left is
-  # not offered. No tool is named exec at the moment, so coder stays hidden until a
-  # sandboxed shell exists (spec react-agent-turn-loop S2.6). An empty list turns multi-agent off.
+  # not offered: only users with a shell sandbox get coder. An empty list turns multi-agent off.
   sub-agents:
     - id: coder
       description: "Writes, runs and debugs code in the user's workspace; returns a summary of what it did and the result"
       system-prompt-resource: agents/coder.md
       provider: ""
       model: ""
-      tools: [exec]
+      tools: [mcp_sandbox_shell]
       max-rounds: 20
   multi-agent:
     max-depth: ${AGENT_MULTI_AGENT_MAX_DEPTH:2}

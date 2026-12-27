@@ -16,6 +16,6 @@ class McpPropertiesTest {
     }
 
     private static McpProperties properties() {
-        return new McpProperties(true, "./mcp.json", 60, 3000, 300, List.of());
+        return new McpProperties(true, "./mcp.json", 60, 3000, 300, "", List.of());
     }
 }

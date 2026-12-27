@@ -68,7 +68,10 @@ class RunnerServerTest {
     @Test
     void theGatewayClientListsAndCallsTheShell() {
         try (McpConnection session = open(TOKEN)) {
-            assertEquals(List.of("shell"), session.listTools(TIMEOUT).stream().map(McpRemoteTool::name).toList());
+            List<McpRemoteTool> tools = session.listTools(TIMEOUT);
+            assertEquals(List.of("shell"), tools.stream().map(McpRemoteTool::name).toList());
+            // Longer schemas are held back by the gateway's LazyTools, and coder can't load them.
+            assertTrue(tools.getFirst().inputSchema().toString().length() <= 500);
 
             assertEquals("ran ls", text(call(session, "ls", null)));
             assertEquals("ran echo 你好", text(call(session, "echo 你好", 5)));

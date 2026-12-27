@@ -165,7 +165,7 @@ gateway ──HTTP, loopback, bearer token per user──► container of that u
 
 **Why not AgentScope's `DockerSandbox`** (`agentscope-harness`): the gateway itself would need access to Docker, which amounts to root on the host. On timeout it only kills the local `docker exec` client, so the command can go on running in the container (from its source, not tested).
 
-**Host setup (X2).** The operator creates the containers; the gateway only gets a list of owner, port and token.
+**Host setup.** An operator runs `shell-runner/ops/sandbox.sh` as root (`setup`, `load-image`, `add`, `remove`, `list`). The gateway only reads the list of owner, port and token it writes, and never touches Docker.
 
 | Concern | Setting |
 |---|---|
@@ -173,11 +173,12 @@ gateway ──HTTP, loopback, bearer token per user──► container of that u
 | CPU, memory, processes | `--cpus`, `--memory` equal to `--memory-swap`, `--pids-limit`, `--init` |
 | Disk | A bind mount has no size limit of its own. Each home is a fixed-size filesystem (an image file mounted `nosuid,nodev`), so one user can't fill the disk |
 | Access to the runner | Port published on `127.0.0.1` only, a random token per user, one Docker network per user |
-| Outgoing network (E3) | Internet yes. Host services, private ranges and the cloud metadata address are blocked by firewall rules |
+| Outgoing network (E3) | Internet yes. Host services, private ranges, the cloud metadata address and SMTP are blocked by an nftables rule on the sandbox OS user. Without that rule the containers can reach the host's services (tested) |
+| All sandboxes together | At most 10 users, 3 GB memory and 1.5 cores for everything the sandbox OS user runs, so sandboxes can't starve the gateway. Per user: 1 GB memory, 1 core, 256 processes, 2 GB disk |
 
-The runner itself uses about 110 MB of memory per user (measured with a 96 MB heap), before any command runs.
+Ten idle sandboxes used about 880 MB in the test, Docker included.
 
-**Gateway side (X2).** `UserMcpRegistry` adds a `sandbox` server for an owner on the list, like the GitHub one. It needs a longer call timeout than 60 s (commands may take 300 s) and its own output limit (E5). An owner's own server of the same name must not receive the token.
+**Gateway side.** `AGENT_SANDBOX_USERS_FILE` points at the list; unset (the default) means nobody has a shell. `UserMcpRegistry` adds a `sandbox` server for an owner on it, like the GitHub one, with its own call timeout (330 s) and output limit (E5). The list is read on every turn, so changes need no restart. An owner's own server of the same name wins and never receives the token.
 
 **What changes with `exec` gone:**
 
@@ -273,8 +274,11 @@ Each phase is its own branch and PR; frontend work is a separate PR in `frontend
 - [ ] **R4: remove `ToolLoop`** after the trial.
 - [ ] **X1: sandbox server** (S2.6.1), module `shell-runner`.
   - [x] Runner, `run-limited.sh`, Dockerfile. `RunnerServerTest` uses the gateway's MCP client; `ShellToolTest` runs real commands and needs Linux.
-  - [ ] Build the image and run it with the S2.6.1 settings. Not done yet: no Docker on the development machine.
-- [ ] **X2: connect it:** host setup, per-owner server entry, `coder` moved over, isolation test with two accounts.
+  - [x] Image built and run with the S2.6.1 settings.
+- [ ] **X2: connect it.**
+  - [x] `sandbox.sh`, per-owner server entry, `coder` moved over.
+  - [x] Tested on a throwaway Ubuntu 26.04 (WSL2) with Docker 29.10: two accounts isolated from each other and the host, limits, image update, reboot, and full chat turns through the gateway with both loops and a scripted model.
+  - [ ] Set up on the real server and repeat the isolation test there.
   - X2 should not reach production before R3, so that main-chat shell calls ask first.
 - [x] **X3: delete `ExecTool`.** Done first instead of last: there is no machine to host a sandbox yet. The `coder` definition, `AgentTool.forUser` and the credential store stay for X2.
 
@@ -282,12 +286,12 @@ Each phase is its own branch and PR; frontend work is a separate PR in `frontend
 
 The leanings below are the user's as of 2026-12-23. They are **not final**; confirm before X1–X3.
 
-- **Q4 (X2):** Which users get a sandbox, and how much disk, memory and CPU each?
 - **Q2:** Should stored credentials other than GitHub's be passed into the sandbox? Anything passed in is readable by the commands the model runs. *Leaning: no.*
 - **Q3:** Move files from existing `exec` workspaces into the sandbox, or announce a date and delete them? *Leaning: move them.*
 
 ## 已决事项
 
+- 2026-12-27: At most 10 sandboxes for now. The other limits in S2.6.1 are defaults at the top of `sandbox.sh`.
 - 2026-12-27: Q1. Our own `shell-runner` around `ShellCommandTool`, one container per user, files and software on the server's disk.
 - 2026-12-23: Production runs without `exec` until the sandbox is ready.
 - 2026-12-23: Delete `ExecTool` now rather than after the sandbox trial, because no Docker host is available.
@@ -297,6 +301,7 @@ The leanings below are the user's as of 2026-12-23. They are **not final**; conf
 
 ## Journey log
 
+- 2026-12-27: X2 built. Two findings from the test host: homes mounted while Docker runs are only visible to it if `/` is a shared mount (systemd's default; `setup` checks it), and restarting the firewall unit restarts all sandboxes, so it is reloaded instead.
 - 2026-12-27: X1 started. Running the tool in the container answers the objections in S2.6. Trying the runner on Linux showed two bugs, both fixed: Chinese text was garbled (Tomcat reads JSON without a charset as Latin-1), and a background process holding the output blocked the call until its timeout.
 - 2026-12-24: R2 done, default unchanged. A non-streaming turn still streams from the provider, so the idle timeout bounds silence instead of the whole answer.
 - 2026-12-23: R1 done, go. The design held; the one surprise on the wire was the `name` field.

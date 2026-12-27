@@ -450,7 +450,8 @@ public class AppConfig {
             dev.kualu.web.mcp.UserMcpServerStore store,
             dev.kualu.web.tools.UserToolEnvStore toolEnvStore,
             McpProperties properties) {
-        return new dev.kualu.web.mcp.UserMcpRegistry(store, toolEnvStore, properties);
+        return new dev.kualu.web.mcp.UserMcpRegistry(store, toolEnvStore,
+                dev.kualu.web.mcp.SandboxDirectory.of(properties.sandboxUsersFile()), properties);
     }
 
     /** Inline yml entry; values are already placeholder-resolved by Spring. */

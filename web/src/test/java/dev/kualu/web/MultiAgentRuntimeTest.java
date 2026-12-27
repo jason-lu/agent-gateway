@@ -68,16 +68,16 @@ class MultiAgentRuntimeTest {
     private static String baseUrl;
     private static final Queue<String> STREAMS = new ConcurrentLinkedQueue<>();
     private static final List<String> BODIES = new CopyOnWriteArrayList<>();
-    /** Calls the fake {@code exec} received. */
+    /** Calls the fake shell received. */
     private static final List<String> EXEC_CALLS = new CopyOnWriteArrayList<>();
 
-    /** Provides an {@code exec} tool, which the app no longer ships, so the coder is offered. */
+    /** Stands in for the sandbox shell, so the coder is offered. */
     @TestConfiguration
     static class FakeExec {
         @Bean
         AgentTool fakeExecTool() {
             return new AgentTool() {
-                @Override public String name() { return "exec"; }
+                @Override public String name() { return "mcp_sandbox_shell"; }
                 @Override public String description() { return "Runs a shell command"; }
                 @Override public String parametersJson() {
                     return "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},"
@@ -142,9 +142,9 @@ class MultiAgentRuntimeTest {
 
     @Test
     void streamedTurnDelegatesToCoderAndReportsItsActivity() throws Exception {
-        // 1 orchestrator delegates, 2 coder calls exec, 3 coder answers, 4 orchestrator replies.
+        // 1 orchestrator delegates, 2 coder calls the shell, 3 coder answers, 4 orchestrator replies.
         STREAMS.add(sse(toolCall("call_o1", "delegate_coder", "{\"task\":\"print hello\"}"), usage(100, 10)));
-        STREAMS.add(sse(toolCall("call_c1", "exec", "{\"command\":\"echo hello\"}"), usage(50, 5)));
+        STREAMS.add(sse(toolCall("call_c1", "mcp_sandbox_shell", "{\"command\":\"echo hello\"}"), usage(50, 5)));
         STREAMS.add(sse(content("## Result\nPrinted hello."), usage(60, 6)));
         STREAMS.add(sse(content("The coder printed hello."), usage(120, 12)));
 
@@ -152,7 +152,7 @@ class MultiAgentRuntimeTest {
         String sessionId = createSession(token);
         String body = readSse(token, sessionId, "{\"content\":\"please print hello\"}");
 
-        // The coder ran with only its prompt, the task and exec.
+        // The coder ran with only its prompt, the task and the shell.
         assertThat(EXEC_CALLS).containsExactly("{\"command\":\"echo hello\"}");
         assertThat(BODIES).hasSize(4);
         assertThat(BODIES.get(1)).contains("You are the code agent.").contains("print hello")
@@ -167,7 +167,7 @@ class MultiAgentRuntimeTest {
         assertThat(order).containsExactly(
                 "tool:start",            // delegate_coder (orchestrator: no agentId)
                 "agent:start@coder",
-                "tool:start@coder",      // exec inside the coder
+                "tool:start@coder",      // the shell inside the coder
                 "tool:end@coder",
                 "agent:end@coder",
                 "tool:end",              // delegate_coder returns
@@ -190,7 +190,7 @@ class MultiAgentRuntimeTest {
         assertThat(delegateStart.has("agentId")).isFalse();
         assertThat(delegateStart.has("runId")).isFalse();
         JsonObject execEnd = tools.get(2);
-        assertThat(execEnd.get("name").getAsString()).isEqualTo("exec");
+        assertThat(execEnd.get("name").getAsString()).isEqualTo("mcp_sandbox_shell");
         assertThat(execEnd.get("runId").getAsString()).isEqualTo(runId);
         assertThat(execEnd.get("result").getAsString()).isEqualTo("hello-from-exec");
         assertThat(execEnd.get("error").getAsBoolean()).isFalse();
