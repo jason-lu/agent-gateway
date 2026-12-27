@@ -3,7 +3,6 @@ package dev.kualu.web.mcp;
 import dev.kualu.mcp.McpServerConfig;
 import dev.kualu.mcp.McpUrls;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -13,6 +12,10 @@ import java.util.regex.Pattern;
  * One user-configured MCP server. Mirrors the {@code mcp.json} entry shapes, but
  * belongs to a single owner: credentials in {@code env}/{@code headers} are personal
  * and must never surface to other users.
+ *
+ * <p>Only remote HTTP servers are supported. Local stdio servers are operator configuration
+ * ({@code mcp.json}); rows stored before that rule still load, so their owner can see and
+ * delete them, but they are never connected.
  */
 public record UserMcpServer(
         String name,
@@ -27,6 +30,7 @@ public record UserMcpServer(
     /** Matches the {@code mcp_<server>_<tool>} cleaning charset, so names stay stable. */
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
+    /** No longer accepted; kept to recognise old rows. */
     public static final String TRANSPORT_STDIO = "stdio";
     public static final String TRANSPORT_HTTP = "http";
 
@@ -43,28 +47,28 @@ public record UserMcpServer(
         return new UserMcpServer(name, transport, command, args, env, url, headers, flag);
     }
 
+    /** Whether the gateway may connect to this server. */
+    public boolean supported() {
+        return TRANSPORT_HTTP.equals(transport);
+    }
+
     /** @throws IllegalArgumentException with a message fit for the API layer */
     public void validate() {
         if (!NAME.matcher(name).matches()) {
             throw new IllegalArgumentException(
                     "name must match [A-Za-z0-9_-]{1,64} (was '" + name + "')");
         }
-        if (TRANSPORT_STDIO.equals(transport)) {
-            if (command == null || command.isBlank()) {
-                throw new IllegalArgumentException("stdio server '" + name + "' needs a command");
-            }
-        } else if (TRANSPORT_HTTP.equals(transport)) {
-            if (url == null || url.isBlank()) {
-                throw new IllegalArgumentException("http server '" + name + "' needs a url");
-            }
-            try {
-                McpUrls.requireTrustedUrl(url);
-            } catch (IllegalArgumentException ex) {
-                throw new IllegalArgumentException(
-                        "http server '" + name + "' must use an https url (loopback excepted): " + url);
-            }
-        } else {
-            throw new IllegalArgumentException("transport must be 'stdio' or 'http' (was '" + transport + "')");
+        if (!supported()) {
+            throw new IllegalArgumentException("transport must be 'http' (was '" + transport + "')");
+        }
+        if (url == null || url.isBlank()) {
+            throw new IllegalArgumentException("http server '" + name + "' needs a url");
+        }
+        try {
+            McpUrls.requireTrustedUrl(url);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(
+                    "http server '" + name + "' must use an https url (loopback excepted): " + url);
         }
     }
 
@@ -72,17 +76,15 @@ public record UserMcpServer(
      * Connection config for the llm-core manager. User-defined HTTP servers always use
      * static headers — the OAuth flow opens a browser on the host and is an
      * operator-level concern, so it stays in the global {@code mcp.json} layer.
+     *
+     * @throws IllegalStateException if this server is not {@link #supported()}
      */
     public McpServerConfig toMcpServerConfig() {
-        McpServerConfig config;
-        if (TRANSPORT_STDIO.equals(transport)) {
-            List<String> argv = new ArrayList<>(args.size() + 1);
-            argv.add(command);
-            argv.addAll(args);
-            config = McpServerConfig.stdio(name, argv, env);
-        } else {
-            config = McpServerConfig.http(name, url, headers).withAuthMode(McpServerConfig.AuthMode.HEADERS);
+        if (!supported()) {
+            throw new IllegalStateException("user server '" + name + "' has unsupported transport: " + transport);
         }
-        return config.withEnabled(enabled);
+        return McpServerConfig.http(name, url, headers)
+                .withAuthMode(McpServerConfig.AuthMode.HEADERS)
+                .withEnabled(enabled);
     }
 }

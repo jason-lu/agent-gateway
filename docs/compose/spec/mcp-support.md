@@ -185,7 +185,7 @@ agent:
 
 ### [S2.9] 安全
 
-- stdio server 是**本地子进程**，信任面与 `exec` 同级：README 的安全注记扩展到 MCP——网关只对可信用户开放；server 清单只能来自操作者配置，模型无法增删 server。
+- stdio server 是**本地子进程**，信任面与 `exec` 同级：README 的安全注记扩展到 MCP——网关只对可信用户开放；stdio server 只能来自操作者配置（`mcp.json` / 部署配置），用户自建 server 仅支持 `http`（2026-12-27）；模型无法增删 server。
 - 远程 server 是**第三方服务**：工具结果视为不可信输入（工具返回的文本会进模型上下文，注意 prompt injection 面）；URL / headers 只来自配置，模型不可指定（无注入面、无 SSRF 面）。
 - 远程 URL 强制 **HTTPS**（loopback 豁免），与数据库 URL 的 TLS 白名单同一哲学——凭据（PAT）不得走明文。
 - 超时 + 输出截断防挂死与上下文淹没。

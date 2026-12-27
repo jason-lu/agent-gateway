@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -28,7 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * another user's turn. Managers connect lazily on first use, are rebuilt when the
  * user edits their config, and are closed after an idle period. A user who binds
  * a {@code GH_TOKEN} tool credential and defines no personal {@code github} server
- * gets one synthesized from it ({@link GitHubMcp}).
+ * gets one synthesized from it ({@link GitHubMcp}); a user with a shell sandbox gets that
+ * one too ({@link SandboxDirectory}).
  */
 public class UserMcpRegistry implements AutoCloseable {
 
@@ -49,6 +51,7 @@ public class UserMcpRegistry implements AutoCloseable {
 
     private final UserMcpServerStore store;
     private final UserToolEnvStore toolEnvStore;
+    private final SandboxDirectory sandboxes;
     private final McpProperties properties;
     private final Map<String, Entry> byOwner = new ConcurrentHashMap<>();
     private final ScheduledExecutorService sweeper =
@@ -58,9 +61,11 @@ public class UserMcpRegistry implements AutoCloseable {
                 return thread;
             });
 
-    public UserMcpRegistry(UserMcpServerStore store, UserToolEnvStore toolEnvStore, McpProperties properties) {
+    public UserMcpRegistry(UserMcpServerStore store, UserToolEnvStore toolEnvStore,
+            SandboxDirectory sandboxes, McpProperties properties) {
         this.store = store;
         this.toolEnvStore = toolEnvStore;
+        this.sandboxes = sandboxes;
         this.properties = properties;
         long period = SWEEP_INTERVAL.toMillis();
         sweeper.scheduleAtFixedRate(this::evictIdle, period, period, TimeUnit.MILLISECONDS);
@@ -85,6 +90,7 @@ public class UserMcpRegistry implements AutoCloseable {
                 names.add(server.name());
             }
         }
+        entry.sandbox.ifPresent(sandbox -> names.add(sandbox.name()));
         return new UserTools(entry.manager.tools(), Set.copyOf(names));
     }
 
@@ -139,11 +145,12 @@ public class UserMcpRegistry implements AutoCloseable {
     /** Synchronized so concurrent callers never build (and connect) two managers for one owner. */
     private synchronized Entry entryFor(String owner) {
         List<UserMcpServer> config = effectiveConfig(owner);
+        Optional<McpServerConfig> sandbox = sandboxFor(owner);
         Entry current = byOwner.get(owner);
-        if (current != null && current.config.equals(config)) {
+        if (current != null && current.config.equals(config) && current.sandbox.equals(sandbox)) {
             return current;
         }
-        Entry rebuilt = new Entry(config, newManager(config));
+        Entry rebuilt = new Entry(config, sandbox, newManager(config, sandbox));
         Entry previous = byOwner.put(owner, rebuilt);
         if (previous != null) {
             previous.manager.close();
@@ -152,8 +159,8 @@ public class UserMcpRegistry implements AutoCloseable {
     }
 
     /**
-     * Stored servers plus the synthesized GitHub server when the owner binds a
-     * token. Part of the cache key: rotating the token rebuilds the manager.
+     * Stored servers the gateway may connect to ({@link UserMcpServer#supported()})
+     * plus the synthesized GitHub server when the owner binds a token. Part of the cache key: rotating the token rebuilds the manager.
      * Package-private for tests.
      */
     List<UserMcpServer> effectiveConfig(String owner) {
@@ -162,18 +169,35 @@ public class UserMcpRegistry implements AutoCloseable {
         for (UserMcpServer server : stored) {
             defined.add(server.name());
         }
-        List<UserMcpServer> config = new ArrayList<>(stored);
+        List<UserMcpServer> config = new ArrayList<>();
+        for (UserMcpServer server : stored) {
+            if (server.supported()) {
+                config.add(server);
+            }
+        }
         GitHubMcp.synthesize(toolEnvStore.listByOwner(owner), defined).ifPresent(config::add);
         return config;
     }
 
-    private McpConnectionManager newManager(List<UserMcpServer> config) {
+    /**
+     * The owner's shell sandbox. A server of their own with the same name wins, enabled or
+     * not, and never gets the sandbox's token. Package-private for tests.
+     */
+    Optional<McpServerConfig> sandboxFor(String owner) {
+        if (store.find(owner, SandboxDirectory.SERVER_NAME).isPresent()) {
+            return Optional.empty();
+        }
+        return sandboxes.find(owner);
+    }
+
+    private McpConnectionManager newManager(List<UserMcpServer> config, Optional<McpServerConfig> sandbox) {
         List<McpServerConfig> servers = new ArrayList<>();
         for (UserMcpServer server : config) {
             if (server.enabled()) {
                 servers.add(server.toMcpServerConfig());
             }
         }
+        sandbox.ifPresent(servers::add);
         McpConnectionManager manager = new McpConnectionManager(
                 servers,
                 McpConnectionManager.DEFAULT_HANDSHAKE_TIMEOUT,
@@ -190,13 +214,15 @@ public class UserMcpRegistry implements AutoCloseable {
     private static final class Entry {
 
         final List<UserMcpServer> config;
+        final Optional<McpServerConfig> sandbox;
         final McpConnectionManager manager;
         /** The first turn after a rebuild waits for warm-up; later turns don't. */
         final AtomicBoolean awaitedInitial = new AtomicBoolean();
         volatile long lastUsedMillis = System.currentTimeMillis();
 
-        Entry(List<UserMcpServer> config, McpConnectionManager manager) {
+        Entry(List<UserMcpServer> config, Optional<McpServerConfig> sandbox, McpConnectionManager manager) {
             this.config = config;
+            this.sandbox = sandbox;
             this.manager = manager;
         }
 

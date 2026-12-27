@@ -1,10 +1,15 @@
 package dev.kualu.web.mcp;
 
+import dev.kualu.mcp.McpServerConfig;
 import dev.kualu.web.config.McpProperties;
 import dev.kualu.web.tools.InMemoryUserToolEnvStore;
 import dev.kualu.web.tools.UserToolEnvStore;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,8 +33,12 @@ class UserMcpRegistryTest {
     }
 
     private static UserMcpRegistry registry(UserMcpServerStore store, UserToolEnvStore toolEnv) {
-        return new UserMcpRegistry(store, toolEnv,
-                new McpProperties(true, "./mcp.json", 60, 8000, 300, List.of()));
+        return registry(store, toolEnv, "");
+    }
+
+    private static UserMcpRegistry registry(UserMcpServerStore store, UserToolEnvStore toolEnv, String sandboxFile) {
+        return new UserMcpRegistry(store, toolEnv, SandboxDirectory.of(sandboxFile),
+                new McpProperties(true, "./mcp.json", 60, 8000, 300, sandboxFile, List.of()));
     }
 
     @Test
@@ -59,6 +68,64 @@ class UserMcpRegistryTest {
     void noTokenMeansNoGitHubToolsAtAll() {
         try (UserMcpRegistry registry = registry(storeWith(), toolEnvWith("NPM_TOKEN", "n"))) {
             assertTrue(registry.effectiveConfig("ada").isEmpty());
+        }
+    }
+
+    @Test
+    void storedStdioServersAreSkipped() {
+        UserMcpServer old = new UserMcpServer(
+                "old", UserMcpServer.TRANSPORT_STDIO, "npx", List.of(), java.util.Map.of(),
+                null, java.util.Map.of(), true);
+        UserMcpServer remote = new UserMcpServer(
+                "remote", UserMcpServer.TRANSPORT_HTTP, null, List.of(), java.util.Map.of(),
+                "https://example.invalid/mcp", java.util.Map.of(), true);
+        try (UserMcpRegistry registry = registry(storeWith(old, remote), toolEnvWith("NPM_TOKEN", "n"))) {
+            assertEquals(List.of(remote), registry.effectiveConfig("ada"));
+        }
+    }
+
+    @Test
+    void onlyListedUsersGetTheirOwnSandbox(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("users.json");
+        Files.writeString(file, """
+                {"ada": {"port": 8901, "token": "ada-token"}, "bob": {"port": 8902, "token": "bob-token"}}""");
+        try (UserMcpRegistry registry = registry(storeWith(), new InMemoryUserToolEnvStore(), file.toString())) {
+            McpServerConfig ada = registry.sandboxFor("ada").orElseThrow();
+            assertEquals("http://127.0.0.1:8901/mcp", ada.url());
+            assertEquals("Bearer ada-token", ada.headers().get("Authorization"));
+            assertEquals(Duration.ofSeconds(330), ada.callTimeout());
+            assertEquals("http://127.0.0.1:8902/mcp", registry.sandboxFor("bob").orElseThrow().url());
+            assertTrue(registry.sandboxFor("eve").isEmpty());
+
+            // Removing a user takes effect without a restart.
+            Files.writeString(file, "{}");
+            assertTrue(registry.sandboxFor("ada").isEmpty());
+        }
+    }
+
+    @Test
+    void aBrokenSandboxFileMeansNoShell(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("users.json");
+        try (UserMcpRegistry registry = registry(storeWith(), new InMemoryUserToolEnvStore(), file.toString())) {
+            assertTrue(registry.sandboxFor("ada").isEmpty());
+            for (String broken : List.of("", "[]", "{\"ada\": 1}", "{\"ada\": {\"port\": 8901}}",
+                    "{\"ada\": {\"port\": 0, \"token\": \"t\"}}")) {
+                Files.writeString(file, broken);
+                assertTrue(registry.sandboxFor("ada").isEmpty(), broken);
+            }
+        }
+    }
+
+    @Test
+    void aPersonalServerNamedSandboxNeverGetsTheToken(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("users.json");
+        Files.writeString(file, "{\"ada\": {\"port\": 8901, \"token\": \"t\"}}");
+        UserMcpServer mine = new UserMcpServer(
+                "sandbox", UserMcpServer.TRANSPORT_HTTP, null, List.of(), java.util.Map.of(),
+                "https://example.invalid/mcp", java.util.Map.of(), false);
+        try (UserMcpRegistry registry = registry(storeWith(mine), new InMemoryUserToolEnvStore(), file.toString())) {
+            assertTrue(registry.sandboxFor("ada").isEmpty());
+            assertEquals(List.of(mine), registry.effectiveConfig("ada"));
         }
     }
 

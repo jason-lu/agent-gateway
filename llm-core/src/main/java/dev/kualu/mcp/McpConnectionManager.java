@@ -267,7 +267,7 @@ public final class McpConnectionManager implements AutoCloseable {
             for (McpRemoteTool tool : remote) {
                 adapters.add(new McpToolAdapter(
                         connection.config.name(), tool, connection::call,
-                        callTimeout(connection), outputLimit));
+                        callTimeout(connection), outputLimit(connection)));
             }
             connection.tools = List.copyOf(adapters);
             if (connection.toolsFailures.getAndSet(0) > 0) {
@@ -304,6 +304,11 @@ public final class McpConnectionManager implements AutoCloseable {
     private Duration callTimeout(ServerConnection connection) {
         Duration timeout = connection.config.callTimeout();
         return timeout != null ? timeout : defaultCallTimeout;
+    }
+
+    private int outputLimit(ServerConnection connection) {
+        Integer limit = connection.config.outputLimit();
+        return limit != null ? limit : outputLimit;
     }
 
     @Override

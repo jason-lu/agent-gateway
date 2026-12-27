@@ -21,6 +21,7 @@ public record McpServerConfig(
         String clientId,
         List<String> scopes,
         Duration callTimeout,
+        Integer outputLimit,
         boolean enabled) {
 
     public enum Transport {
@@ -58,32 +59,37 @@ public record McpServerConfig(
 
     /** Local stdio server (e.g. {@code ["npx", "@playwright/mcp@latest"]}). */
     public static McpServerConfig stdio(String name, List<String> command, Map<String, String> env) {
-        return new McpServerConfig(name, Transport.STDIO, command, env, null, null, null, null, null, null, true);
+        return new McpServerConfig(name, Transport.STDIO, command, env, null, null, null, null, null, null, null, true);
     }
 
     /** Remote Streamable HTTP server with optional static credential headers. */
     public static McpServerConfig http(String name, String url, Map<String, String> headers) {
-        return new McpServerConfig(name, Transport.HTTP, null, null, url, headers, null, null, null, null, true);
+        return new McpServerConfig(name, Transport.HTTP, null, null, url, headers, null, null, null, null, null, true);
     }
 
     /** Copy with the auth mode set. */
     public McpServerConfig withAuthMode(AuthMode mode) {
-        return new McpServerConfig(name, transport, command, env, url, headers, mode, clientId, scopes, callTimeout, enabled);
+        return new McpServerConfig(name, transport, command, env, url, headers, mode, clientId, scopes, callTimeout, outputLimit, enabled);
     }
 
     /** Copy with OAuth client registration overridden (own GitHub App / OAuth App). */
     public McpServerConfig withOAuthClient(String clientId, List<String> scopes) {
-        return new McpServerConfig(name, transport, command, env, url, headers, authMode, clientId, scopes, callTimeout, enabled);
+        return new McpServerConfig(name, transport, command, env, url, headers, authMode, clientId, scopes, callTimeout, outputLimit, enabled);
     }
 
     /** Copy with the call timeout set ({@code null} inherits the manager default). */
     public McpServerConfig withCallTimeout(Duration timeout) {
-        return new McpServerConfig(name, transport, command, env, url, headers, authMode, clientId, scopes, timeout, enabled);
+        return new McpServerConfig(name, transport, command, env, url, headers, authMode, clientId, scopes, timeout, outputLimit, enabled);
+    }
+
+    /** Copy with the result size limit in characters set ({@code null} inherits the manager default). */
+    public McpServerConfig withOutputLimit(Integer limit) {
+        return new McpServerConfig(name, transport, command, env, url, headers, authMode, clientId, scopes, callTimeout, limit, enabled);
     }
 
     /** Copy with the enabled flag set. */
     public McpServerConfig withEnabled(boolean flag) {
-        return new McpServerConfig(name, transport, command, env, url, headers, authMode, clientId, scopes, callTimeout, flag);
+        return new McpServerConfig(name, transport, command, env, url, headers, authMode, clientId, scopes, callTimeout, outputLimit, flag);
     }
 
     /** Lower-cased transport label for log lines. */

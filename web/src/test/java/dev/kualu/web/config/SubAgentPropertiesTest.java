@@ -35,12 +35,12 @@ class SubAgentPropertiesTest {
     }
 
     @Test
-    void shippedDefaultsDefineCoderWithExecOnly() throws IOException {
+    void shippedDefaultsDefineCoderWithTheSandboxShellOnly() throws IOException {
         SubAgentProperties props = bindShippedYaml();
 
         SubAgentRegistry registry = props.registry();
         SubAgentDefinition coder = registry.find("coder").orElseThrow();
-        assertEquals(List.of("exec"), coder.tools());
+        assertEquals(List.of("mcp_sandbox_shell"), coder.tools());
         assertEquals(20, coder.maxRounds());
         assertEquals("", coder.provider());
         assertEquals("", coder.model());

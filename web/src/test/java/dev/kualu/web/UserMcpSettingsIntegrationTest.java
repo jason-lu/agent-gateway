@@ -9,6 +9,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.util.List;
+import java.util.Map;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
@@ -93,20 +96,60 @@ class UserMcpSettingsIntegrationTest {
     }
 
     @Test
+    void stdioServersAreRejected() throws Exception {
+        String token = login("alice");
+        mockMvc.perform(post("/api/v1/settings/mcp-servers")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"local-one","transport":"stdio","command":"nope","args":[],
+                                 "env":{},"headers":{},"enabled":true}
+                                """))
+                .andExpect(status().isBadRequest());
+        assertThat(store.find("alice", "local-one")).isEmpty();
+    }
+
+    @Test
+    void aStoredStdioServerIsListedAsUnsupportedAndCanOnlyBeDeleted() throws Exception {
+        String token = login("alice");
+        // A row from before the rule; the API no longer creates these.
+        store.save("alice", new UserMcpServer("old-local", UserMcpServer.TRANSPORT_STDIO, "nope",
+                List.of(), Map.of(), null, Map.of(), true));
+
+        mockMvc.perform(get("/api/v1/settings/mcp-servers")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[?(@.name=='old-local')].status").value("unsupported"));
+
+        mockMvc.perform(put("/api/v1/settings/mcp-servers/old-local")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"old-local","transport":"stdio","command":"nope","args":[],
+                                 "env":{},"headers":{},"enabled":true}
+                                """))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(delete("/api/v1/settings/mcp-servers/old-local")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isNoContent());
+    }
+
+    @Test
     void maskedUpdateKeepsStoredValue() throws Exception {
         String token = login("alice");
-        createStdio(token, "keep-one", "GITHUB_TOKEN", "original-secret");
+        createServer(token, "keep-one", "GITHUB_TOKEN", "original-secret");
 
         // The mask round-trips: the key is kept, the stored value survives.
         mockMvc.perform(put("/api/v1/settings/mcp-servers/keep-one")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"name":"keep-one","transport":"stdio","command":"nope","args":[],
-                                 "env":{"GITHUB_TOKEN":"••••••••"},"headers":{},"enabled":true}
+                                {"name":"keep-one","transport":"http","url":"http://127.0.0.1:1/mcp","args":[],
+                                 "env":{},"headers":{"GITHUB_TOKEN":"••••••••"},"enabled":true}
                                 """))
                 .andExpect(status().isOk());
-        assertThat(store.find("alice", "keep-one").orElseThrow().env())
+        assertThat(store.find("alice", "keep-one").orElseThrow().headers())
                 .containsEntry("GITHUB_TOKEN", "original-secret");
 
         // A masked value for a key that was never stored must not be accepted.
@@ -114,8 +157,8 @@ class UserMcpSettingsIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"name":"keep-one","transport":"stdio","command":"nope","args":[],
-                                 "env":{"NEVER_STORED":"••••••••"},"headers":{},"enabled":true}
+                                {"name":"keep-one","transport":"http","url":"http://127.0.0.1:1/mcp","args":[],
+                                 "env":{},"headers":{"NEVER_STORED":"••••••••"},"enabled":true}
                                 """))
                 .andExpect(status().isBadRequest());
     }
@@ -127,8 +170,8 @@ class UserMcpSettingsIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"name":"drop-one","transport":"stdio","command":"nope","args":[],
-                                 "env":{"KEEP":"v","DROP":"v"},"headers":{},"enabled":true}
+                                {"name":"drop-one","transport":"http","url":"http://127.0.0.1:1/mcp","args":[],
+                                 "env":{},"headers":{"KEEP":"v","DROP":"v"},"enabled":true}
                                 """))
                 .andExpect(status().isCreated());
 
@@ -136,12 +179,12 @@ class UserMcpSettingsIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"name":"drop-one","transport":"stdio","command":"nope","args":[],
-                                 "env":{"KEEP":"••••••••","DROP":""},"headers":{},"enabled":true}
+                                {"name":"drop-one","transport":"http","url":"http://127.0.0.1:1/mcp","args":[],
+                                 "env":{},"headers":{"KEEP":"••••••••","DROP":""},"enabled":true}
                                 """))
                 .andExpect(status().isOk());
 
-        assertThat(store.find("alice", "drop-one").orElseThrow().env())
+        assertThat(store.find("alice", "drop-one").orElseThrow().headers())
                 .containsEntry("KEEP", "v")
                 .doesNotContainKey("DROP");
     }
@@ -150,7 +193,7 @@ class UserMcpSettingsIntegrationTest {
     void ownerIsolation() throws Exception {
         String alice = login("alice");
         String bob = login("bob");
-        createStdio(alice, "private-one", "TOKEN", "alice-only");
+        createServer(alice, "private-one", "TOKEN", "alice-only");
 
         mockMvc.perform(get("/api/v1/settings/mcp-servers")
                         .header("Authorization", "Bearer " + bob))
@@ -160,7 +203,7 @@ class UserMcpSettingsIntegrationTest {
                         .header("Authorization", "Bearer " + bob)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"name":"private-one","transport":"stdio","command":"nope","args":[],
+                                {"name":"private-one","transport":"http","url":"http://127.0.0.1:1/mcp","args":[],
                                  "env":{},"headers":{},"enabled":true}
                                 """))
                 .andExpect(status().isNotFound());
@@ -173,13 +216,13 @@ class UserMcpSettingsIntegrationTest {
     @Test
     void deleteAndDuplicateAndValidation() throws Exception {
         String token = login("alice");
-        createStdio(token, "lifecycle-one", "TOKEN", "v");
+        createServer(token, "lifecycle-one", "TOKEN", "v");
 
         mockMvc.perform(post("/api/v1/settings/mcp-servers")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"name":"lifecycle-one","transport":"stdio","command":"nope","args":[],
+                                {"name":"lifecycle-one","transport":"http","url":"http://127.0.0.1:1/mcp","args":[],
                                  "env":{},"headers":{},"enabled":true}
                                 """))
                 .andExpect(status().isConflict());
@@ -188,7 +231,7 @@ class UserMcpSettingsIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"name":"bad name!","transport":"stdio","command":"nope","args":[],
+                                {"name":"bad name!","transport":"http","url":"http://127.0.0.1:1/mcp","args":[],
                                  "env":{},"headers":{},"enabled":true}
                                 """))
                 .andExpect(status().isBadRequest());
@@ -197,7 +240,7 @@ class UserMcpSettingsIntegrationTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"name":"no-command","transport":"stdio","args":[],
+                                {"name":"no-url","transport":"http","args":[],
                                  "env":{},"headers":{},"enabled":true}
                                 """))
                 .andExpect(status().isBadRequest());
@@ -211,13 +254,13 @@ class UserMcpSettingsIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
-    private void createStdio(String token, String name, String envKey, String envValue) throws Exception {
+    private void createServer(String token, String name, String envKey, String envValue) throws Exception {
         mockMvc.perform(post("/api/v1/settings/mcp-servers")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"name":"%s","transport":"stdio","command":"definitely-not-a-command","args":[],
-                                 "env":{"%s":"%s"},"headers":{},"enabled":true}
+                                {"name":"%s","transport":"http","url":"http://127.0.0.1:1/mcp","args":[],
+                                 "env":{},"headers":{"%s":"%s"},"enabled":true}
                                 """.formatted(name, envKey, envValue)))
                 .andExpect(status().isCreated());
     }
