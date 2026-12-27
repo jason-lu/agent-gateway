@@ -1,7 +1,7 @@
 ---
 feature: react-agent-turn-loop
 status: proposed
-updated: 2026-12-24
+updated: 2026-12-27
 source: docs/react-agent-turn-loop
 ---
 
@@ -131,14 +131,14 @@ While a round waits, none of its calls run, including those that don't ask. Argu
 
 ### [S2.6] Removing `ExecTool` (goal 3)
 
-**Why not AgentScope's `ShellCommandTool`:**
+**Why not AgentScope's `ShellCommandTool` inside the gateway:**
 
 - It can't set environment variables, so per-user credentials and CLI config folders are lost.
 - It has no output limit, and on timeout it kills only the shell, not its child processes.
 - It is not a `ToolBase`, so permission prompts skip it.
 - Its own documentation says it is not a sandbox.
 
-**Replacement (decided 2026-12-23):** a shell MCP server running in a sandbox. Which server is open (Q1). Requirements:
+**Replacement (decided 2026-12-23, server chosen 2026-12-27):** a shell MCP server running in a sandbox. It is our own small `shell-runner` (S2.6.1), which runs `ShellCommandTool` *inside* a container per user. There the container is the sandbox, and the runner adds what the tool lacks. Requirements:
 
 | # | Requirement | Reason |
 |---|---|---|
@@ -149,6 +149,35 @@ While a round waits, none of its calls run, including those that don't ask. Argu
 | E5 | Works with our MCP timeout (60 s) and output limit (3,000 characters), or both become configurable per server | `exec` allows 8,000 characters today |
 
 **Per-user connection.** Shared `mcp.json` servers use one connection for everyone, which breaks E2. Follow the existing GitHub pattern instead: `UserMcpRegistry` synthesises a per-owner server entry with a short-lived token that identifies the owner.
+
+#### [S2.6.1] `shell-runner`: one container per user
+
+```
+gateway ──HTTP, loopback, bearer token per user──► container of that user
+                                                     shell-runner (MCP, one tool: shell)
+                                                       └─ ShellCommandTool → run-limited.sh → bash
+                                                     /home/agent ◄── that user's folder on the host's disk
+```
+
+**What persists.** `/home/agent` is a folder on the Docker host's disk. Files stay there, and so does software installed without root: `pip install`, `npm install -g`, or binaries in `~/.local/bin`. Users have no root and no `apt`; such packages are added to the image. Everything outside the home directory is read-only or temporary, so replacing the image loses nothing.
+
+**What the runner adds** (`run-limited.sh`): a cap on the output, and on timeout an end to every process the command started, including detached ones. A background process that keeps the output open doesn't block the call.
+
+**Why not AgentScope's `DockerSandbox`** (`agentscope-harness`): the gateway itself would need access to Docker, which amounts to root on the host. On timeout it only kills the local `docker exec` client, so the command can go on running in the container (from its source, not tested).
+
+**Host setup (X2).** The operator creates the containers; the gateway only gets a list of owner, port and token.
+
+| Concern | Setting |
+|---|---|
+| Escape from the container | Rootless Docker under its own OS user, `--cap-drop ALL`, `--security-opt no-new-privileges`, `--read-only`, `--tmpfs /tmp`, no Docker socket |
+| CPU, memory, processes | `--cpus`, `--memory` equal to `--memory-swap`, `--pids-limit`, `--init` |
+| Disk | A bind mount has no size limit of its own. Each home is a fixed-size filesystem (an image file mounted `nosuid,nodev`), so one user can't fill the disk |
+| Access to the runner | Port published on `127.0.0.1` only, a random token per user, one Docker network per user |
+| Outgoing network (E3) | Internet yes. Host services, private ranges and the cloud metadata address are blocked by firewall rules |
+
+The runner itself uses about 110 MB of memory per user (measured with a 96 MB heap), before any command runs.
+
+**Gateway side (X2).** `UserMcpRegistry` adds a `sandbox` server for an owner on the list, like the GitHub one. It needs a longer call timeout than 60 s (commands may take 300 s) and its own output limit (E5). An owner's own server of the same name must not receive the token.
 
 **What changes with `exec` gone:**
 
@@ -210,7 +239,7 @@ The sandbox server is a new service to deploy, patch and monitor. That replaces 
 - Resuming a prompt after a restart or on another device. That needs persisted agent state.
 - Permission prompts inside sub-agents.
 - Rules on arguments, such as "allow `git status` but not `git push`".
-- Writing our own sandbox server.
+- Starting and stopping sandbox containers from the gateway. An operator does it.
 
 ## Risks
 
@@ -242,8 +271,10 @@ Each phase is its own branch and PR; frontend work is a separate PR in `frontend
   - [ ] Policy, trusted-server flag, "always allow" table, SSE event, answer endpoint, turn lock, budget clock, CLI prompt.
   - [ ] Frontend: prompt in the chat, list and revoke in settings.
 - [ ] **R4: remove `ToolLoop`** after the trial.
-- [ ] **X1: choose the sandbox server** against E1–E5. Can run in parallel with R1–R4.
-- [ ] **X2: connect it:** per-owner server entry, `coder` moved over, isolation test with two accounts.
+- [ ] **X1: sandbox server** (S2.6.1), module `shell-runner`.
+  - [x] Runner, `run-limited.sh`, Dockerfile. `RunnerServerTest` uses the gateway's MCP client; `ShellToolTest` runs real commands and needs Linux.
+  - [ ] Build the image and run it with the S2.6.1 settings. Not done yet: no Docker on the development machine.
+- [ ] **X2: connect it:** host setup, per-owner server entry, `coder` moved over, isolation test with two accounts.
   - X2 should not reach production before R3, so that main-chat shell calls ask first.
 - [x] **X3: delete `ExecTool`.** Done first instead of last: there is no machine to host a sandbox yet. The `coder` definition, `AgentTool.forUser` and the credential store stay for X2.
 
@@ -251,12 +282,13 @@ Each phase is its own branch and PR; frontend work is a separate PR in `frontend
 
 The leanings below are the user's as of 2026-12-23. They are **not final**; confirm before X1–X3.
 
-- **Q1 (X1):** Which sandbox server, and where does it run? Blocks X2 only. *Undecided.*
+- **Q4 (X2):** Which users get a sandbox, and how much disk, memory and CPU each?
 - **Q2:** Should stored credentials other than GitHub's be passed into the sandbox? Anything passed in is readable by the commands the model runs. *Leaning: no.*
 - **Q3:** Move files from existing `exec` workspaces into the sandbox, or announce a date and delete them? *Leaning: move them.*
 
 ## 已决事项
 
+- 2026-12-27: Q1. Our own `shell-runner` around `ShellCommandTool`, one container per user, files and software on the server's disk.
 - 2026-12-23: Production runs without `exec` until the sandbox is ready.
 - 2026-12-23: Delete `ExecTool` now rather than after the sandbox trial, because no Docker host is available.
 - 2026-12-23: Go ahead with `ReActAgent` for the chat, for permission prompts and its round limit.
@@ -265,6 +297,7 @@ The leanings below are the user's as of 2026-12-23. They are **not final**; conf
 
 ## Journey log
 
+- 2026-12-27: X1 started. Running the tool in the container answers the objections in S2.6. Trying the runner on Linux showed two bugs, both fixed: Chinese text was garbled (Tomcat reads JSON without a charset as Latin-1), and a background process holding the output blocked the call until its timeout.
 - 2026-12-24: R2 done, default unchanged. A non-streaming turn still streams from the provider, so the idle timeout bounds silence instead of the whole answer.
 - 2026-12-23: R1 done, go. The design held; the one surprise on the wire was the `name` field.
 - 2026-12-23: First draft recommended stopping after R0, because the migration alone saves no code. An earlier outline used `PreReasoningEvent` and `stream(...)`, both deprecated for removal; replaced by a `Model` decorator.

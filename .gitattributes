@@ -1,0 +1,2 @@
+# Copied into a Linux image: CRLF would break the shebang.
+/shell-runner/docker/* text eol=lf
