@@ -152,8 +152,8 @@ public class UserMcpRegistry implements AutoCloseable {
     }
 
     /**
-     * Stored servers plus the synthesized GitHub server when the owner binds a
-     * token. Part of the cache key: rotating the token rebuilds the manager.
+     * Stored servers the gateway may connect to ({@link UserMcpServer#supported()})
+     * plus the synthesized GitHub server when the owner binds a token. Part of the cache key: rotating the token rebuilds the manager.
      * Package-private for tests.
      */
     List<UserMcpServer> effectiveConfig(String owner) {
@@ -162,7 +162,12 @@ public class UserMcpRegistry implements AutoCloseable {
         for (UserMcpServer server : stored) {
             defined.add(server.name());
         }
-        List<UserMcpServer> config = new ArrayList<>(stored);
+        List<UserMcpServer> config = new ArrayList<>();
+        for (UserMcpServer server : stored) {
+            if (server.supported()) {
+                config.add(server);
+            }
+        }
         GitHubMcp.synthesize(toolEnvStore.listByOwner(owner), defined).ifPresent(config::add);
         return config;
     }

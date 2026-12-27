@@ -24,15 +24,15 @@ class UserMcpServerTest {
     }
 
     @Test
-    void stdioCommandBecomesArgv() {
+    void stdioServersAreNeitherAcceptedNorConnected() {
         UserMcpServer server = new UserMcpServer(
                 "playwright", UserMcpServer.TRANSPORT_STDIO, "npx", List.of("-y", "@playwright/mcp"),
-                Map.of("TOKEN", "t"), null, Map.of(), false);
-        server.validate();
-        McpServerConfig config = server.toMcpServerConfig();
-        assertThat(config.transport()).isEqualTo(McpServerConfig.Transport.STDIO);
-        assertThat(config.command()).containsExactly("npx", "-y", "@playwright/mcp");
-        assertThat(config.enabled()).isFalse();
+                Map.of("TOKEN", "t"), null, Map.of(), true);
+        assertThat(server.supported()).isFalse();
+        assertThatThrownBy(server::validate)
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("http");
+        assertThatThrownBy(server::toMcpServerConfig).isInstanceOf(IllegalStateException.class);
     }
 
     @Test
@@ -61,10 +61,6 @@ class UserMcpServerTest {
         assertThatThrownBy(() -> new UserMcpServer(
                 "ok", UserMcpServer.TRANSPORT_HTTP, null, List.of(), Map.of(),
                 " ", Map.of(), true).validate())
-                .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new UserMcpServer(
-                "ok", UserMcpServer.TRANSPORT_STDIO, " ", List.of(), Map.of(),
-                null, Map.of(), true).validate())
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new UserMcpServer(
                 "ok", "grpc", "cmd", List.of(), Map.of(), null, Map.of(), true).validate())

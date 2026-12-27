@@ -63,6 +63,19 @@ class UserMcpRegistryTest {
     }
 
     @Test
+    void storedStdioServersAreSkipped() {
+        UserMcpServer old = new UserMcpServer(
+                "old", UserMcpServer.TRANSPORT_STDIO, "npx", List.of(), java.util.Map.of(),
+                null, java.util.Map.of(), true);
+        UserMcpServer remote = new UserMcpServer(
+                "remote", UserMcpServer.TRANSPORT_HTTP, null, List.of(), java.util.Map.of(),
+                "https://example.invalid/mcp", java.util.Map.of(), true);
+        try (UserMcpRegistry registry = registry(storeWith(old, remote), toolEnvWith("NPM_TOKEN", "n"))) {
+            assertEquals(List.of(remote), registry.effectiveConfig("ada"));
+        }
+    }
+
+    @Test
     void tokenRotationChangesTheEffectiveConfig() {
         UserToolEnvStore toolEnv = toolEnvWith("GH_TOKEN", "old");
         try (UserMcpRegistry registry = registry(storeWith(), toolEnv)) {
