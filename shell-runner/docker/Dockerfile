@@ -1,16 +1,25 @@
 # Build from the agent/ directory:
 #   ./gradlew :shell-runner:installDist
 #   docker build -f shell-runner/docker/Dockerfile -t agent-shell shell-runner
+
+# Current Node.js LTS (until April 2029). Ubuntu's own package is version 18, which is end of life.
+FROM node:26-bookworm-slim AS node
+
 FROM eclipse-temurin:25-jre-noble
 
 # Software that needs apt belongs here: users have no root in the container.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        bash build-essential ca-certificates curl file git jq less nodejs npm openssh-client \
+        bash build-essential ca-certificates curl file git jq less openssh-client \
         procps python3 python3-pip python3-venv ripgrep unzip wget zip \
     && rm -rf /var/lib/apt/lists/* \
     && (userdel --remove ubuntu 2>/dev/null || true) \
     && useradd --uid 1000 --create-home --shell /bin/bash agent
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 COPY build/install/shell-runner/lib /opt/shell-runner/lib
 COPY docker/run-limited.sh /opt/shell-runner/run-limited.sh
