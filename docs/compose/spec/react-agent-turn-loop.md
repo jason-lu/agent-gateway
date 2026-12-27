@@ -276,18 +276,18 @@ Each phase is its own branch and PR; frontend work is a separate PR in `frontend
   - **No-go** if this needs reflection, a copied framework class or a deprecated API.
 - [x] **R2: runner behind the switch,** web and CLI, no prompts yet. One contract test runs against both loops (`TurnRunnerContractTest`); the differences are in `AgentScopeTurnRunnerTest`, and the full-stack delegation test runs once per loop.
   - [x] Also from R1: tool executor (S2.8); map upstream errors and missing tool-call ids to `LlmException` as `AgentScopeChatClient` does; quieten the `Toolkit` logger, which logs one INFO line per tool per turn.
-- [ ] **R3: permission prompts.**
+- [x] **R3: permission prompts.**
   - [x] Policy, trusted-server flag, "always allow" table, SSE event, answer endpoint, turn lock, budget clock, CLI prompt. The S2.5 tables are covered by `TurnPermissionPromptTest`, `ToolPermissionServiceTest`, `PermissionPromptIntegrationTest` and `ConsolePermissionsTest`.
   - [x] Frontend: prompt in the chat, list and revoke in settings.
-  - [ ] Deployed. The frontend goes first: an old frontend ignores the `permission` event, so the calls would be denied after the timeout.
+  - [x] Deployed 2026-12-28. The frontend goes first: an old frontend ignores the `permission` event, so the calls would be denied after the timeout.
 - [ ] **R4: remove `ToolLoop`** after the trial.
-- [ ] **X1: sandbox server** (S2.6.1), module `shell-runner`.
+- [x] **X1: sandbox server** (S2.6.1), module `shell-runner`.
   - [x] Runner, `run-limited.sh`, Dockerfile. `RunnerServerTest` uses the gateway's MCP client; `ShellToolTest` runs real commands and needs Linux.
   - [x] Image built and run with the S2.6.1 settings.
-- [ ] **X2: connect it.**
+- [x] **X2: connect it.**
   - [x] `sandbox.sh`, per-owner server entry, `coder` moved over.
   - [x] Tested on a throwaway Ubuntu 26.04 (WSL2) with Docker 29.10: two accounts isolated from each other and the host, limits, image update, reboot, and full chat turns through the gateway with both loops and a scripted model.
-  - [ ] Set up on the real server and repeat the isolation test there.
+  - [x] Set up on the real server 2026-12-28; the isolation test passed there and a shell call from the chat works.
   - X2 should not reach production before R3, so that main-chat shell calls ask first.
 - [x] **X3: delete `ExecTool`.** Done first instead of last: there is no machine to host a sandbox yet. The `coder` definition, `AgentTool.forUser` and the credential store stay for X2.
 
@@ -310,6 +310,7 @@ The leanings below are the user's as of 2026-12-23. They are **not final**; conf
 
 ## Journey log
 
+- 2026-12-28: R3 and the sandboxes are live. A server that can't reach Docker Hub can get an image built elsewhere from the official base images, moved with `docker save` / `docker load`.
 - 2026-12-27: X2 built. Two findings from the test host: homes mounted while Docker runs are only visible to it if `/` is a shared mount (systemd's default; `setup` checks it), and restarting the firewall unit restarts all sandboxes, so it is reloaded instead.
 - 2026-12-27: X1 started. Running the tool in the container answers the objections in S2.6. Trying the runner on Linux showed two bugs, both fixed: Chinese text was garbled (Tomcat reads JSON without a charset as Latin-1), and a background process holding the output blocked the call until its timeout.
 - 2026-12-24: R2 done, default unchanged. A non-streaming turn still streams from the provider, so the idle timeout bounds silence instead of the whole answer.
