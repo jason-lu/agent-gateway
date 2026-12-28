@@ -1,7 +1,7 @@
 ---
 feature: react-agent-turn-loop
-status: proposed
-updated: 2026-12-27
+status: in-progress
+updated: 2026-12-28
 source: docs/react-agent-turn-loop
 ---
 
@@ -167,13 +167,15 @@ gateway ──HTTP, loopback, bearer token per user──► container of that u
                                                      /home/agent ◄── that user's folder on the host's disk
 ```
 
-**What persists.** `/home/agent` is a folder on the Docker host's disk. Files stay there, and so does software installed without root: `pip install`, `npm install -g`, or binaries in `~/.local/bin`. Users have no root and no `apt`; such packages are added to the image. Everything outside the home directory is read-only or temporary, so replacing the image loses nothing.
+**What persists.** `/home/agent` is a 2 GB filesystem of its own, in a file on the Docker host's disk (`/var/lib/agent-sandbox`). Files stay there, and so does software installed without root: `pip install`, `npm install -g`, or binaries in `~/.local/bin`. Users have no root and no `apt`; such packages are added to the image. Everything outside the home directory is read-only or temporary, so replacing the image loses nothing.
+
+**In the image:** bash, git, Python 3, Node.js 26, a JDK 25, C/C++ build tools and common command-line tools. The runner itself needs only a JRE; the JDK is for the users' code. `pip` uses the Aliyun mirror unless the user configures another index.
 
 **What the runner adds** (`run-limited.sh`): a cap on the output, and on timeout an end to every process the command started, including detached ones. A background process that keeps the output open doesn't block the call.
 
 **Why not AgentScope's `DockerSandbox`** (`agentscope-harness`): the gateway itself would need access to Docker, which amounts to root on the host. On timeout it only kills the local `docker exec` client, so the command can go on running in the container (from its source, not tested).
 
-**Host setup.** An operator runs `shell-runner/ops/sandbox.sh` as root (`setup`, `load-image`, `add`, `remove`, `list`). The gateway only reads the list of owner, port and token it writes, and never touches Docker.
+**Host setup.** An operator runs `shell-runner/ops/sandbox.sh` as root (`setup`, `load-image`, `add`, `remove`, `list`; systemd runs `sync`). The gateway only reads the list of owner, port and token it writes, and never touches Docker.
 
 | Concern | Setting |
 |---|---|
@@ -275,7 +277,7 @@ The sandbox server is a new service to deploy, patch and monitor. That replaces 
 
 Each phase is its own branch and PR; frontend work is a separate PR in `frontend/`. Tests are the named classes only (CLAUDE.md rule 1).
 
-- [ ] **R0: fix today's code**
+- [x] **R0: fix today's code**
   - [x] Unanswered tool call reproduced in `ToolLoopTest` (`onTool` throws on START, and on END) and fixed (B15). The same path also stored the round's text twice; fixed too.
   - [x] `coder` sub-agent: two `exec` calls in one round did overlap (D1). Now sequential.
   - [x] `exec` is switched off in production (`AGENT_EXEC_ENABLED=false`) until the sandbox is ready. This also hides `coder`.
@@ -299,16 +301,16 @@ Each phase is its own branch and PR; frontend work is a separate PR in `frontend
   - [x] Tested on a throwaway Ubuntu 26.04 (WSL2) with Docker 29.10: two accounts isolated from each other and the host, limits, image update, reboot, and full chat turns through the gateway with both loops and a scripted model.
   - [x] Set up on the real server 2026-12-28; the isolation test passed there and a shell call from the chat works.
   - [x] Self-service switch, `offer_shell_sandbox`, card in the chat. Tested on a throwaway Ubuntu 26.04 with the real gateway: request queue with hostile files, full house, full disk, reboot, and the whole flow in a browser.
-  - [ ] Self-service set up on the real server.
+  - [x] Self-service set up on the real server 2026-12-28.
   - X2 should not reach production before R3, so that main-chat shell calls ask first.
 - [x] **X3: delete `ExecTool`.** Done first instead of last: there is no machine to host a sandbox yet. The `coder` definition, `AgentTool.forUser` and the credential store stay for X2.
 
 ## 待确认
 
-The leanings below are the user's as of 2026-12-23. They are **not final**; confirm before X1–X3.
+The leanings below are the user's as of 2026-12-23. They are **not final**.
 
-- **Q2:** Should stored credentials other than GitHub's be passed into the sandbox? Anything passed in is readable by the commands the model runs. *Leaning: no.*
-- **Q3:** Move files from existing `exec` workspaces into the sandbox, or announce a date and delete them? *Leaning: move them.*
+- **Q2:** Should stored credentials other than GitHub's be passed into the sandbox? Anything passed in is readable by the commands the model runs. *Leaning: no*, and as built nothing is passed in.
+- **Q3:** Move files from existing `exec` workspaces into the sandbox, or announce a date and delete them? *Leaning: move them.* Not done yet.
 
 ## 已决事项
 
