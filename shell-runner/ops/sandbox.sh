@@ -263,6 +263,10 @@ load_image() {
         say "restarting sandbox of $name"
         start_container "$name" "$(users port "$name")" "$(users token "$name")"
     done < <(users names)
+    # This Docker holds nothing but our image, so other tags are older versions.
+    udocker image ls --format '{{.Repository}}:{{.Tag}}' | { grep -vxF "$IMAGE" || true; } | while IFS= read -r name; do
+        udocker rmi "$name" >/dev/null </dev/null || true
+    done
     udocker image prune -f >/dev/null
 }
 

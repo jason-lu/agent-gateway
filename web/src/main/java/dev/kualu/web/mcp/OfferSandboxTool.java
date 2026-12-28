@@ -28,7 +28,7 @@ final class OfferSandboxTool implements AgentTool {
     @Override
     public String description() {
         return "The user has no shell yet, but can turn on a private Linux sandbox with one (bash, Python, "
-                + "Node.js, git; files are kept). Call this when the task needs commands or code to be run, or "
+                + "Node.js, Java, git; files are kept). Call this when the task needs commands or code to be run, or "
                 + "when the user asks about a shell. It shows the user a button to turn the sandbox on. "
                 + "It does not run anything itself. Don't call it when you can answer well without a shell.";
     }
