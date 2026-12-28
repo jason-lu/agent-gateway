@@ -163,7 +163,7 @@ Only the exact command names above are intercepted. Everything else is chat inpu
 
 The model calls tools through OpenAI-style function calling. Tool rounds run inside the turn and the results feed back to the model automatically. Unknown tool names and failing tools are returned to the model as error text instead of aborting the turn.
 
-**Shell** — users can get a shell in a sandbox: one container per user, whose home directory is a folder on the server's disk. An operator sets it up with `shell-runner/ops/sandbox.sh` and points `AGENT_SANDBOX_USERS_FILE` at the users file it writes. Those users get the tool `mcp_sandbox_shell` and the `coder` sub-agent; without the setting nobody has a shell. The former `exec` tool is gone, and the `AGENT_EXEC_*` / `agent.tools.exec.*` settings no longer have any effect.
+**Shell** — users can get a shell in a sandbox: one container per user, whose home directory is a folder on the server's disk. An operator sets it up with `shell-runner/ops/sandbox.sh` and points `AGENT_SANDBOX_USERS_FILE` at the users file it writes. Those users get the tool `mcp_sandbox_shell` and the `coder` sub-agent; without the setting nobody has a shell. With `AGENT_SANDBOX_REQUESTS_DIR` users can turn their own sandbox on and off (设置 → Shell 沙箱), and the model gets the tool `offer_shell_sandbox` for users without one: it shows a card with a button in the chat, and only the user can click it. The gateway never touches Docker; it leaves a request that `sandbox.sh sync` checks and carries out. The former `exec` tool is gone, and the `AGENT_EXEC_*` / `agent.tools.exec.*` settings no longer have any effect.
 
 ### Tool credentials (web)
 
@@ -312,6 +312,7 @@ Forgot password (no session needed): `POST /api/v1/auth/forgot-password` with `{
 | GET | `/api/v1/sessions/{id}/images/{imageId}` | USER | Stored message image (raw bytes) |
 | POST | `/api/v1/sessions/{id}/permissions/{requestId}` | USER | Answer a permission prompt: `{decisions: [{callId, decision: once\|always\|deny}]}` |
 | GET, DELETE | `/api/v1/settings/tool-permissions` | USER | Tools you always allow; delete one with `?scope=&server=&tool=` |
+| GET, PUT, DELETE | `/api/v1/settings/sandbox` | USER | Own shell sandbox: state, `{enabled}` turns it on or off, DELETE also removes its files. Changes answer 202; `state` is `pending` until they are done |
 | POST | `/api/v1/sessions/{id}/messages` | USER | `{content, images?, providerId?, model?}` → `{reply}` |
 | POST | `/api/v1/sessions/{id}/messages/stream` | USER | `{content, images?, providerId?, model?}` → SSE stream |
 | GET | `/api/v1/llm/models` | USER | Model picker: `{models, defaultChoice, selected}` |

@@ -12,7 +12,8 @@ import java.util.Map;
  * MCP client settings. The primary server list lives in {@code mcp.json}
  * ({@code config} points at it); {@code servers} is a deployment-level override
  * layer that supplements or replaces same-named entries. {@code sandboxUsersFile} lists the
- * users who have a shell sandbox; blank turns sandboxes off.
+ * users who have a shell sandbox; blank turns sandboxes off. {@code sandboxRequestsDir} is where
+ * users' own requests to turn theirs on or off go; blank leaves that to the operator.
  */
 @ConfigurationProperties(prefix = "agent.tools.mcp")
 public record McpProperties(
@@ -22,6 +23,7 @@ public record McpProperties(
         @DefaultValue("3000") int outputLimit,
         @DefaultValue("300") long refreshSeconds,
         @DefaultValue("") String sandboxUsersFile,
+        @DefaultValue("") String sandboxRequestsDir,
         List<Server> servers) {
 
     public McpProperties {

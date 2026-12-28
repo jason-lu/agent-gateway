@@ -344,4 +344,18 @@ public final class ApiDtos {
     /** @param scope {@code own} (the user's own server) or {@code shared} */
     public record ToolGrantResponse(String scope, String server, String tool, String createdAt) {
     }
+
+    /** @param enabled whether the caller wants a shell sandbox */
+    public record SandboxBody(Boolean enabled) {
+    }
+
+    /**
+     * @param available users may turn their sandbox on and off here
+     * @param state     {@code off}, {@code pending} or {@code on}
+     * @param full      off, and every sandbox is taken
+     * @param files     the caller has files in a sandbox, also while it is off
+     * @param error     why the last change failed: {@code full}, {@code disk}, {@code failed}, {@code timeout}
+     */
+    public record SandboxResponse(boolean available, String state, boolean full, boolean files, String error) {
+    }
 }

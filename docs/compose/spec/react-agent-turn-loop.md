@@ -188,6 +188,16 @@ Ten idle sandboxes used about 880 MB in the test, Docker included.
 
 **Gateway side.** `AGENT_SANDBOX_USERS_FILE` points at the list; unset (the default) means nobody has a shell. `UserMcpRegistry` adds a `sandbox` server for an owner on it, like the GitHub one, with its own call timeout (330 s) and output limit (E5). The list is read on every turn, so changes need no restart. An owner's own server of the same name wins and never receives the token.
 
+**Self-service (added 2026-12-28).** Every user may turn their own sandbox on and off, up to the limit of 10. The gateway still has no access to Docker:
+
+1. The user clicks in the settings or on the card in the chat. The gateway writes a request (`{user, action: on|off|delete}`) to `AGENT_SANDBOX_REQUESTS_DIR`; the user always comes from the login.
+2. A systemd path unit starts `sandbox.sh sync` as root. It trusts nothing in that directory: only small regular files, the three actions, and a file name that matches the user. It handles requests one by one with `add` and `remove`.
+3. `status.json` next to the users file reports the limit, requests in progress, whose files exist, and why a request failed.
+
+Turning a sandbox off keeps the files; deleting them is a separate, confirmed step. Because files of switched-off sandboxes add up, a new home is refused when the disk would have less than 8 GB left.
+
+**How users find out.** Users without a sandbox get the tool `offer_shell_sandbox` instead of the shell. The frontend shows a card with a button for that call. A dummy `shell` tool was rejected, because the model would plan with a shell it doesn't have; a line in the system prompt would be sent with every message. The tool changes nothing itself, so the model can't turn a sandbox on. The shell arrives with the next message, because a turn's tools are fixed when it starts.
+
 **What changes with `exec` gone:**
 
 | | |
@@ -288,6 +298,8 @@ Each phase is its own branch and PR; frontend work is a separate PR in `frontend
   - [x] `sandbox.sh`, per-owner server entry, `coder` moved over.
   - [x] Tested on a throwaway Ubuntu 26.04 (WSL2) with Docker 29.10: two accounts isolated from each other and the host, limits, image update, reboot, and full chat turns through the gateway with both loops and a scripted model.
   - [x] Set up on the real server 2026-12-28; the isolation test passed there and a shell call from the chat works.
+  - [x] Self-service switch, `offer_shell_sandbox`, card in the chat. Tested on a throwaway Ubuntu 26.04 with the real gateway: request queue with hostile files, full house, full disk, reboot, and the whole flow in a browser.
+  - [ ] Self-service set up on the real server.
   - X2 should not reach production before R3, so that main-chat shell calls ask first.
 - [x] **X3: delete `ExecTool`.** Done first instead of last: there is no machine to host a sandbox yet. The `coder` definition, `AgentTool.forUser` and the credential store stay for X2.
 
@@ -300,6 +312,7 @@ The leanings below are the user's as of 2026-12-23. They are **not final**; conf
 
 ## 已决事项
 
+- 2026-12-28: Every user may turn on a sandbox, not only users an admin allowed, because registration needs an invite code.
 - 2026-12-27: At most 10 sandboxes for now. The other limits in S2.6.1 are defaults at the top of `sandbox.sh`.
 - 2026-12-27: Q1. Our own `shell-runner` around `ShellCommandTool`, one container per user, files and software on the server's disk.
 - 2026-12-23: Production runs without `exec` until the sandbox is ready.

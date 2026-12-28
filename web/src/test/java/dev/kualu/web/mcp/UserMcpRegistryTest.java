@@ -38,7 +38,7 @@ class UserMcpRegistryTest {
 
     private static UserMcpRegistry registry(UserMcpServerStore store, UserToolEnvStore toolEnv, String sandboxFile) {
         return new UserMcpRegistry(store, toolEnv, SandboxDirectory.of(sandboxFile),
-                new McpProperties(true, "./mcp.json", 60, 8000, 300, sandboxFile, List.of()));
+                new McpProperties(true, "./mcp.json", 60, 8000, 300, sandboxFile, "", List.of()));
     }
 
     @Test
@@ -126,6 +126,34 @@ class UserMcpRegistryTest {
         try (UserMcpRegistry registry = registry(storeWith(mine), new InMemoryUserToolEnvStore(), file.toString())) {
             assertTrue(registry.sandboxFor("ada").isEmpty());
             assertEquals(List.of(mine), registry.effectiveConfig("ada"));
+        }
+    }
+
+    @Test
+    void whoeverCanTurnOneOnIsOfferedASandbox(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("users.json");
+        Files.writeString(file, "{\"bob\": {\"port\": 1, \"token\": \"t\"}}");
+        Files.writeString(dir.resolve("status.json"), "{\"max\": 2}");
+        SandboxDirectory selfService = SandboxDirectory.of(file.toString(), dir.toString());
+        McpProperties properties = new McpProperties(true, "./mcp.json", 60, 8000, 300, "", "", List.of());
+        try (UserMcpRegistry registry = new UserMcpRegistry(
+                storeWith(), new InMemoryUserToolEnvStore(), selfService, properties)) {
+            var offer = registry.toolsFor("ada").tools();
+            assertEquals(List.of(OfferSandboxTool.NAME), offer.stream().map(tool -> tool.name()).toList());
+            assertTrue(offer.get(0).execute("{}").contains("button"));
+            assertTrue(registry.toolsFor("bob").tools().isEmpty());
+
+            Files.writeString(dir.resolve("status.json"), "{\"max\": 1}");
+            assertTrue(offer.get(0).execute("{}").contains("taken"));
+        }
+        UserMcpServer mine = new UserMcpServer(
+                "sandbox", UserMcpServer.TRANSPORT_HTTP, null, List.of(), java.util.Map.of(),
+                "https://example.invalid/mcp", java.util.Map.of(), false);
+        try (UserMcpRegistry hidden = new UserMcpRegistry(
+                    storeWith(mine), new InMemoryUserToolEnvStore(), selfService, properties);
+                UserMcpRegistry operatorOnly = registry(storeWith(), new InMemoryUserToolEnvStore(), file.toString())) {
+            assertTrue(hidden.toolsFor("ada").tools().isEmpty());
+            assertTrue(operatorOnly.toolsFor("ada").tools().isEmpty());
         }
     }
 
