@@ -163,7 +163,29 @@ Only the exact command names above are intercepted. Everything else is chat inpu
 
 The model calls tools through OpenAI-style function calling. Tool rounds run inside the turn and the results feed back to the model automatically. Unknown tool names and failing tools are returned to the model as error text instead of aborting the turn.
 
-**Shell** — users can get a shell in a sandbox: one container per user, whose home directory is a folder on the server's disk. An operator sets it up with `shell-runner/ops/sandbox.sh` and points `AGENT_SANDBOX_USERS_FILE` at the users file it writes. Those users get the tool `mcp_sandbox_shell` and the `coder` sub-agent; without the setting nobody has a shell. With `AGENT_SANDBOX_REQUESTS_DIR` users can turn their own sandbox on and off (设置 → Shell 沙箱), and the model gets the tool `offer_shell_sandbox` for users without one: it shows a card with a button in the chat, and only the user can click it. The gateway never touches Docker; it leaves a request that `sandbox.sh sync` checks and carries out. The former `exec` tool is gone, and the `AGENT_EXEC_*` / `agent.tools.exec.*` settings no longer have any effect.
+**Shell** — users can get a shell in a sandbox: one container per user, whose files and installed software stay on the server's disk. The image has Python, Node.js, a JDK, C/C++ build tools and git. An operator sets it up with `shell-runner/ops/sandbox.sh` and points `AGENT_SANDBOX_USERS_FILE` at the users file it writes. Those users get the tool `mcp_sandbox_shell` and the `coder` sub-agent; without the setting nobody has a shell. With `AGENT_SANDBOX_REQUESTS_DIR` users can turn their own sandbox on and off (设置 → Shell 沙箱), and the model gets the tool `offer_shell_sandbox` for users without one: it shows a card with a button in the chat, and only the user can click it. The gateway never touches Docker; it leaves a request that `sandbox.sh sync` checks and carries out. The former `exec` tool is gone, and the `AGENT_EXEC_*` / `agent.tools.exec.*` settings no longer have any effect.
+
+Setting up the sandboxes on a Linux server with systemd and Docker (tested on Ubuntu 26.04):
+
+```bash
+# 1. Build the image, here or on another machine (then move it with docker save / docker load).
+./gradlew :shell-runner:installDist
+docker build -f shell-runner/docker/Dockerfile -t agent-shell:1 shell-runner
+
+# 2. On the server, as root. GROUP is the group the gateway runs as; it must not have Docker access.
+install -m 755 shell-runner/ops/sandbox.sh /usr/local/sbin/sandbox.sh
+sandbox.sh setup GROUP
+sandbox.sh load-image agent-shell:1
+
+# 3. Give a user a sandbox, or let users do it themselves (AGENT_SANDBOX_REQUESTS_DIR).
+sandbox.sh add USER
+sandbox.sh list
+```
+
+- **Limits:** 10 sandboxes, each with 2 GB of disk, 1 GB of memory and 1 core; 3 GB and 1.5 cores for all together. They are at the top of `sandbox.sh`.
+- **Updating:** `load-image` with a newer image restarts the sandboxes and keeps the files. For a newer `sandbox.sh`, install it and run `setup` again; running sandboxes keep running.
+- **Files:** `/var/lib/agent-sandbox`, one disk image per user, named after a hash of the login name. Nothing backs them up, so include that directory in the server's backup. `sandbox.sh remove USER` keeps the files; `--delete-files` deletes them.
+- **`docker ps` shows no sandboxes:** they run in the separate rootless Docker of the OS user `sandbox`. Use `sandbox.sh list`.
 
 ### Tool credentials (web)
 
