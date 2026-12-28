@@ -122,6 +122,9 @@ agent:
       # for anyone. Use it with permission prompts (llm.turn-loop=react-agent), so that
       # commands are approved first (spec react-agent-turn-loop S2.6.1).
       sandbox-users-file: ${AGENT_SANDBOX_USERS_FILE:}
+      # Where users' requests to turn their sandbox on or off go; sandbox.sh handles them.
+      # Blank = only the operator can do it.
+      sandbox-requests-dir: ${AGENT_SANDBOX_REQUESTS_DIR:}
       servers: []
   # Sub-agents the chat can delegate to (spec agentscope-migration S2.11). Tools are
   # an allowlist intersected with the user's own tools; an agent with none left is

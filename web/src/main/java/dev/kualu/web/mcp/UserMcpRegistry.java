@@ -91,7 +91,12 @@ public class UserMcpRegistry implements AutoCloseable {
             }
         }
         entry.sandbox.ifPresent(sandbox -> names.add(sandbox.name()));
-        return new UserTools(entry.manager.tools(), Set.copyOf(names));
+        List<AgentTool> tools = entry.manager.tools();
+        if (offersSandbox(owner, entry.sandbox)) {
+            tools = new ArrayList<>(tools);
+            tools.add(new OfferSandboxTool(sandboxes, owner));
+        }
+        return new UserTools(tools, Set.copyOf(names));
     }
 
     /**
@@ -188,6 +193,15 @@ public class UserMcpRegistry implements AutoCloseable {
             return Optional.empty();
         }
         return sandboxes.find(owner);
+    }
+
+    /**
+     * Whether to offer the owner a sandbox: they have none and can turn one on themselves.
+     * Not with a server of their own by that name, because it would hide the sandbox.
+     */
+    private boolean offersSandbox(String owner, Optional<McpServerConfig> sandbox) {
+        return sandbox.isEmpty() && sandboxes.selfService()
+                && store.find(owner, SandboxDirectory.SERVER_NAME).isEmpty();
     }
 
     private McpConnectionManager newManager(List<UserMcpServer> config, Optional<McpServerConfig> sandbox) {

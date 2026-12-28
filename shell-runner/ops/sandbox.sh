@@ -8,8 +8,11 @@
 #   sandbox.sh add USER            give a gateway user (exact login name) a sandbox
 #   sandbox.sh remove USER [--delete-files]
 #   sandbox.sh list
+#   sandbox.sh sync                handle the users' own requests (on, off, delete files); run by systemd
 set -euo pipefail
 umask 077
+# Ubuntu may otherwise restart unrelated services after an install.
+export NEEDRESTART_SUSPEND=1
 
 OS_USER=sandbox
 MAX_USERS=10
@@ -20,11 +23,18 @@ USER_CPUS=1
 USER_PIDS=256
 TOTAL_MEMORY=3G
 TOTAL_CPU=150%
+KEEP_FREE_MB=8192 # no new home if the server's disk would have less than this left
 
 CONF=/etc/agent-sandbox
 USERS=$CONF/users.json
+STATUS=$CONF/status.json
 DATA=/var/lib/agent-sandbox
+# The gateway writes here, so nothing in it is trusted.
+REQUESTS=/var/lib/agent-sandbox-requests
 IMAGE=agent-shell:current
+# Exit codes of 'add' that 'sync' reports to the user.
+EXIT_FULL=3
+EXIT_DISK=4
 
 die() { echo "error: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
@@ -71,6 +81,43 @@ else:
 PY
 }
 
+# status.json tells the gateway what users.json doesn't: the limit, which users' files exist,
+# and how requests went. Users appear as their disk_id.
+#   write_status            refresh; nothing is in progress
+#   write_status busy       the requests waiting now are in progress
+#   write_status error ID CODE | clear ID
+write_status() {
+    python3 - "$STATUS" "$USERS" "$DATA/disks" "$REQUESTS" "$MAX_USERS" "$@" <<'PY'
+import json, os, sys
+path, users, disks, requests, most, *args = sys.argv[1:]
+try:
+    with open(path, encoding="utf-8") as f:
+        old = json.load(f)
+except (OSError, ValueError):
+    old = {}
+errors, busy = old.get("errors", {}), old.get("busy", [])
+action = args[0] if args else ""
+if action == "busy":
+    busy = [n[:-5] for n in os.listdir(requests) if n.endswith(".json")]
+elif action == "error":
+    errors[args[1]] = args[2]
+elif action == "clear":
+    errors.pop(args[1], None)
+else:
+    busy = []
+new = {"max": int(most), "busy": busy, "errors": errors,
+       "files": sorted(n[:-4] for n in os.listdir(disks) if n.endswith(".img"))}
+with open(path + ".new", "w", encoding="utf-8") as f:
+    json.dump(new, f)
+os.chown(path + ".new", 0, os.stat(users).st_gid)
+os.chmod(path + ".new", 0o640)
+os.replace(path + ".new", path)
+PY
+}
+
+# One change at a time, whether from an operator or from 'sync'.
+lock() { exec 9>"$CONF/lock"; flock 9; }
+
 # Files are kept under a hash of the name, so a new user can never get someone's old disk.
 disk_id() { printf %s "$1" | sha256sum | cut -c1-16; }
 
@@ -81,8 +128,11 @@ setup() {
     [ -n "$group" ] && getent group "$group" >/dev/null || die "usage: $0 setup GROUP (an existing group)"
     # New homes are mounted while Docker runs; they only show up there with shared mounts.
     [[ $(findmnt -no PROPAGATION /) == shared* ]] || die "/ is not a shared mount (systemd's default)"
-    say "packages"
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q uidmap dbus-user-session slirp4netns nftables docker-ce-rootless-extras >/dev/null
+    local packages=(uidmap dbus-user-session slirp4netns nftables docker-ce-rootless-extras)
+    if ! dpkg -s "${packages[@]}" >/dev/null 2>&1; then
+        say "packages"
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${packages[@]}" >/dev/null
+    fi
     say "user $OS_USER"
     id "$OS_USER" >/dev/null 2>&1 || useradd --create-home --shell /usr/sbin/nologin "$OS_USER"
     local uid; uid=$(os_uid)
@@ -164,6 +214,39 @@ UNIT
     [ -f "$USERS" ] || echo '{}' >"$USERS"
     chgrp "$group" "$USERS"
     chmod 640 "$USERS"
+
+    say "requests from users"
+    install -m 755 "$SELF" /usr/local/sbin/sandbox.sh 2>/dev/null || [ "$SELF" = /usr/local/sbin/sandbox.sh ]
+    mkdir -p "$REQUESTS"
+    chown "root:$group" "$REQUESTS"
+    chmod 770 "$REQUESTS"
+    cat >/etc/systemd/system/agent-sandbox-sync.service <<UNIT
+[Unit]
+Description=Turn shell sandboxes on and off as users ask
+After=user@$uid.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sandbox.sh sync
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    cat >/etc/systemd/system/agent-sandbox-sync.path <<UNIT
+[Unit]
+Description=Watch for shell sandbox requests
+
+[Path]
+PathExistsGlob=$REQUESTS/*.json
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    write_status
+    systemctl daemon-reload
+    systemctl enable -q agent-sandbox-sync.service
+    systemctl enable -q --now agent-sandbox-sync.path
     say "done; next: $0 load-image IMAGE"
 }
 
@@ -189,6 +272,10 @@ mapped_uid() { awk -F: -v u="$OS_USER" '$1 == u {print $2 + 999; exit}' "$1"; }
 ensure_disk() {
     local id=$1 disk=$DATA/disks/$1.img home=$DATA/homes/$1
     if [ ! -f "$disk" ]; then
+        local free need
+        free=$(df -BM --output=avail "$DATA" | tail -1 | tr -dc 0-9)
+        need=$((KEEP_FREE_MB + $(numfmt --from=iec "$DISK_SIZE") / 1048576))
+        [ "$free" -ge "$need" ] || { echo "error: only $free MB free, a new home needs $need MB" >&2; exit $EXIT_DISK; }
         say "creating a $DISK_SIZE home"
         fallocate -l "$DISK_SIZE" "$disk.new"
         mkfs.ext4 -q -m 0 -E "root_owner=$(mapped_uid /etc/subuid):$(mapped_uid /etc/subgid)" "$disk.new"
@@ -229,7 +316,7 @@ add() {
     [ -z "$(users port "$name")" ] || die "$name already has a sandbox"
     udocker image inspect "$IMAGE" >/dev/null 2>&1 || die "no image yet; run '$0 load-image IMAGE'"
     port=$(users free-port "$FIRST_PORT" "$MAX_USERS")
-    [ -n "$port" ] || die "all $MAX_USERS sandboxes are in use"
+    [ -n "$port" ] || { echo "error: all $MAX_USERS sandboxes are in use" >&2; exit $EXIT_FULL; }
     token=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     ensure_disk "$(disk_id "$name")"
     if ! start_container "$name" "$port" "$token"; then
@@ -237,6 +324,7 @@ add() {
         die "the sandbox did not start"
     fi
     TOKEN=$token users set "$name" "$port" # last, so the gateway only sees a working one
+    write_status clear "$(disk_id "$name")"
     say "$name has a sandbox on port $port"
 }
 
@@ -260,6 +348,7 @@ remove() {
         rm -f "$DATA/disks/$id.img"
         rmdir "$DATA/homes/$id"
         systemctl daemon-reload
+        write_status clear "$id"
         say "removed $name and deleted their files"
     else
         say "removed $name; their files are kept and come back with 'add'"
@@ -277,14 +366,81 @@ list() {
     done < <(users names)
 }
 
+# Prints "ACTION<tab>ID<tab>USER" for the oldest valid request and deletes it, together with
+# invalid ones. The gateway could put anything there, so: no links, no big files, known actions.
+next_request() {
+    python3 - "$REQUESTS" <<'PY'
+import hashlib, json, os, stat, sys, time
+base = sys.argv[1]
+found = []
+for name in os.listdir(base):
+    path = os.path.join(base, name)
+    if name.endswith(".json"):
+        info = os.lstat(path)
+        if stat.S_ISDIR(info.st_mode):
+            os.rename(path, f"{path}.ignored-{time.time_ns()}")
+        else:
+            found.append((info.st_mtime, path, name[:-5]))
+for _, path, disk in sorted(found):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            raw = f.read(4096) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+        request = json.loads(raw)
+        user, action = request["user"], request["action"]
+        ok = (isinstance(user, str) and 0 < len(user) <= 200 and user.isprintable() and not user.startswith("-")
+              and action in ("on", "off", "delete")
+              and hashlib.sha256(user.encode()).hexdigest()[:16] == disk)
+    except (OSError, ValueError, KeyError, TypeError):
+        ok = False
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    if ok:
+        print(action, disk, user, sep="\t")
+        break
+    print("ignored an invalid request", file=sys.stderr)
+PY
+}
+
+sync_requests() {
+    local request action id name code
+    exec 8>"$CONF/sync.lock"
+    flock 8
+    trap write_status EXIT # nothing stays "in progress", also after a failure
+    while :; do
+        write_status busy
+        request=$(next_request)
+        [ -n "$request" ] || break
+        IFS=$'\t' read -r action id name <<<"$request"
+        code=0
+        # Separate processes: they lock for themselves and may exit with an error.
+        case $action in
+            on) [ -n "$(users port "$name")" ] || "$SELF" add "$name" 8>&- || code=$? ;;
+            off) [ -z "$(users port "$name")" ] || "$SELF" remove "$name" 8>&- || code=$? ;;
+            delete) [ -z "$(users port "$name")" ] && [ ! -f "$DATA/disks/$id.img" ] \
+                || "$SELF" remove "$name" --delete-files 8>&- || code=$? ;;
+        esac
+        case $code in
+            0) write_status clear "$id" ;;
+            "$EXIT_FULL") write_status error "$id" full ;;
+            "$EXIT_DISK") write_status error "$id" disk ;;
+            *) write_status error "$id" failed ;;
+        esac
+    done
+}
+
+SELF=$(readlink -f "$0")
 [ "$(id -u)" = 0 ] || die "run as root"
 action=${1:-}
 shift || true
 case $action in
     setup) setup "$@" ;;
-    load-image) need_setup; load_image "$@" ;;
-    add) need_setup; add "$@" ;;
-    remove) need_setup; remove "$@" ;;
+    load-image) need_setup; lock; load_image "$@" ;;
+    add) need_setup; lock; add "$@" ;;
+    remove) need_setup; lock; remove "$@" ;;
     list) need_setup; list ;;
+    sync) need_setup; sync_requests ;;
     *) sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' "$0"; exit 1 ;;
 esac

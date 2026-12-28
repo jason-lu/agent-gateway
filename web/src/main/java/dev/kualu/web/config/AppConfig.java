@@ -465,9 +465,17 @@ public class AppConfig {
     public dev.kualu.web.mcp.UserMcpRegistry userMcpRegistry(
             dev.kualu.web.mcp.UserMcpServerStore store,
             dev.kualu.web.tools.UserToolEnvStore toolEnvStore,
+            dev.kualu.web.mcp.SandboxDirectory sandboxes,
             McpProperties properties) {
-        return new dev.kualu.web.mcp.UserMcpRegistry(store, toolEnvStore,
-                dev.kualu.web.mcp.SandboxDirectory.of(properties.sandboxUsersFile()), properties);
+        return new dev.kualu.web.mcp.UserMcpRegistry(store, toolEnvStore, sandboxes, properties);
+    }
+
+    /** The shell sandboxes; without MCP there is no way to reach them, so they are off. */
+    @Bean
+    public dev.kualu.web.mcp.SandboxDirectory sandboxDirectory(McpProperties properties) {
+        return properties.enabled()
+                ? dev.kualu.web.mcp.SandboxDirectory.of(properties.sandboxUsersFile(), properties.sandboxRequestsDir())
+                : dev.kualu.web.mcp.SandboxDirectory.of("");
     }
 
     /** Inline yml entry; values are already placeholder-resolved by Spring. */
