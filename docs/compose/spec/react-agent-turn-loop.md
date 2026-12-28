@@ -323,6 +323,7 @@ The leanings below are the user's as of 2026-12-23. They are **not final**; conf
 
 ## Journey log
 
+- 2026-12-28: The sandbox image now has a JDK instead of a JRE, so users can compile and run Java, and `pip` uses the Aliyun mirror by default. `load-image` removes older images.
 - 2026-12-28: R3 and the sandboxes are live. A server that can't reach Docker Hub can get an image built elsewhere from the official base images, moved with `docker save` / `docker load`.
 - 2026-12-27: X2 built. Two findings from the test host: homes mounted while Docker runs are only visible to it if `/` is a shared mount (systemd's default; `setup` checks it), and restarting the firewall unit restarts all sandboxes, so it is reloaded instead.
 - 2026-12-27: X1 started. Running the tool in the container answers the objections in S2.6. Trying the runner on Linux showed two bugs, both fixed: Chinese text was garbled (Tomcat reads JSON without a charset as Latin-1), and a background process holding the output blocked the call until its timeout.

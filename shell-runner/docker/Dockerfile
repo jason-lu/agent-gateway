@@ -5,7 +5,8 @@
 # Current Node.js LTS (until April 2029). Ubuntu's own package is version 18, which is end of life.
 FROM node:26-bookworm-slim AS node
 
-FROM eclipse-temurin:25-jre-noble
+# The runner needs only a JRE; the JDK is for the users' own Java code.
+FROM eclipse-temurin:25-jdk-noble
 
 # Software that needs apt belongs here: users have no root in the container.
 RUN apt-get update \
@@ -20,6 +21,10 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# Default package index for pip. System-wide, so a user's own pip config wins.
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+RUN printf '[global]\nindex-url = %s\n' "$PIP_INDEX_URL" >/etc/pip.conf
 
 COPY build/install/shell-runner/lib /opt/shell-runner/lib
 COPY docker/run-limited.sh /opt/shell-runner/run-limited.sh
