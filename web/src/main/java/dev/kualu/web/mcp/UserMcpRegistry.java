@@ -92,6 +92,18 @@ public class UserMcpRegistry implements AutoCloseable {
         }
         entry.sandbox.ifPresent(sandbox -> names.add(sandbox.name()));
         List<AgentTool> tools = entry.manager.tools();
+        if (entry.sandbox.isPresent() && store.find(owner, GitHubMcp.SERVER_NAME).isEmpty()) {
+            var github = GitHubMcp.token(toolEnvStore.listByOwner(owner));
+            var shell = tools.stream().filter(t -> t instanceof dev.kualu.mcp.McpToolAdapter adapter
+                    && adapter.serverName().equals(SandboxDirectory.SERVER_NAME)
+                    && adapter.toolName().equals("shell")).findFirst();
+            if (github.isPresent() && shell.isPresent()) {
+                tools = new ArrayList<>(tools);
+                for (var operation : GitHubGitTool.Operation.values()) {
+                    tools.add(new GitHubGitTool(operation, shell.get(), github.get()));
+                }
+            }
+        }
         if (offersSandbox(owner, entry.sandbox)) {
             tools = new ArrayList<>(tools);
             tools.add(new OfferSandboxTool(sandboxes, owner));

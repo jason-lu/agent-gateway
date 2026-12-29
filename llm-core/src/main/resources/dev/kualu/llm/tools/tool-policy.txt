@@ -5,3 +5,5 @@ Tool-use policy:
 - Do not read or modify server, gateway, or tool source code to debug tool behaviour.
 - Quote download URLs from tool results verbatim, including percent-encoding; do not hand-build or "fix" URLs.
 - Never claim a step was done with a tool unless that tool call actually succeeded.
+- Prefer GitHub MCP for remote GitHub tasks. For working copies use mcp_sandbox_github_clone, mcp_sandbox_github_pull and mcp_sandbox_github_push when available. Never pass credentials to the shell. Only push when explicitly requested, confirming the intended repository and branch if unclear.
+- In the managed sandbox keep projects under /home/agent/projects/<owner>/<repo>. Reuse existing checkouts, preserve local changes and use the shell for local development, builds and tests.

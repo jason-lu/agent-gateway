@@ -194,6 +194,22 @@ Each user can bind their own secrets under 设置 → 工具凭据 (`/api/v1/set
 - Binding `GH_TOKEN` (or `GITHUB_TOKEN`) synthesizes a personal `github` MCP server (`mcp_github_*` tools) authenticated with that token — unless the user defines their own `github` server under 设置 → MCP 服务器. A shared `mcp.json` github server is not recommended: a deployment-level token gives every user the same GitHub identity.
 - Keys are validated: upper-case env names only, and managed variables (`PATH`, `HOME`, CLI config locations, loader/interpreter overrides) cannot be set.
 
+### GitHub projects in the sandbox
+
+Bind a GitHub token under 设置 → 工具凭据 and enable 设置 → Shell 沙箱. Once the managed shell connects, start a new turn. For example, ask “Clone alice/demo into my sandbox and run its tests.” A personal MCP server named `github` or `sandbox`, even if disabled, suppresses these gateway tools.
+
+The agent prefers GitHub MCP for remote tasks such as reading issues and opening pull requests. For a working copy, the main agent has three additional tools. Each takes a GitHub `owner` and `repo` without the URL or `.git` suffix.
+
+| Tool | Branch and behavior |
+| --- | --- |
+| `mcp_sandbox_github_clone` | Clones one branch with its history. Defaults to the remote default branch. Refuses an existing destination. |
+| `mcp_sandbox_github_pull` | Fast-forwards a clean checkout. An optional `branch` must match the current branch. |
+| `mcp_sandbox_github_push` | Publishes committed changes on explicit request. Specify the current `branch`. Can create a new branch and never force-pushes. |
+
+Projects persist at `/home/agent/projects/<owner>/<repo>` in Docker, backed by `/var/lib/agent-sandbox/homes/<disk-id>/projects/<owner>/<repo>` on the host. Keep the original GitHub HTTPS origin for pull and push. Turning the sandbox off preserves the checkout.
+
+**Operator requirements** include Git on the gateway service's PATH, HTTPS access to github.com and temporary disk space for a bare repository and bundle. The gateway authenticates with the user's token and transfers Git bundles through the existing shell connection. The shell receives no GitHub token. Each bundle is limited to 64 MiB. The gateway may fetch the full branch history before it checks that limit.
+
 ## Web search
 
 The model can search the web through the `web_search` tool, backed by the [Tavily](https://tavily.com) search API. Both the CLI and the web gateway expose it, and like every tool its rounds run inside the turn.

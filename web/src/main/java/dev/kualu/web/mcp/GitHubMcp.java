@@ -33,14 +33,7 @@ public final class GitHubMcp {
         if (definedNames.contains(SERVER_NAME)) {
             return Optional.empty();
         }
-        String token = userEnv.get("GH_TOKEN");
-        if (token == null || token.isBlank()) {
-            token = userEnv.get("GITHUB_TOKEN");
-        }
-        if (token == null || token.isBlank()) {
-            return Optional.empty();
-        }
-        return Optional.of(new UserMcpServer(
+        return token(userEnv).map(token -> new UserMcpServer(
                 SERVER_NAME,
                 UserMcpServer.TRANSPORT_HTTP,
                 null,
@@ -49,5 +42,11 @@ public final class GitHubMcp {
                 URL,
                 Map.of("Authorization", "Bearer " + token),
                 true));
+    }
+
+    static Optional<String> token(Map<String, String> env) {
+        String value = env.get("GH_TOKEN");
+        if (value == null || value.isBlank()) value = env.get("GITHUB_TOKEN");
+        return Optional.ofNullable(value).filter(t -> !t.isBlank());
     }
 }
