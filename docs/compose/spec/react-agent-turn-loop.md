@@ -200,12 +200,16 @@ Turning a sandbox off keeps the files; deleting them is a separate, confirmed st
 
 **How users find out.** Users without a sandbox get the tool `offer_shell_sandbox` instead of the shell. The frontend shows a card with a button for that call. A dummy `shell` tool was rejected, because the model would plan with a shell it doesn't have; a line in the system prompt would be sent with every message. The tool changes nothing itself, so the model can't turn a sandbox on. The shell arrives with the next message, because a turn's tools are fixed when it starts.
 
+**GitHub working copies.** When the managed shell is connected and the owner has a GitHub token, `UserMcpRegistry` adds three gateway tools to the main agent. A personal override for either server suppresses them. The tools use the `mcp_sandbox_github_` prefix so the existing permission check asks for approval when enabled. The default coder allowlist still contains only the shell.
+
+`GitHubGitTool` runs Git against a temporary bare repository on the gateway. Only network Git processes receive the GitHub authorization header. The gateway sends or receives a chunked Git bundle over the owner's shell connection. The checkout stays in the sandbox. See [setup and limits](../../../README.md#github-projects-in-the-sandbox).
+
 **What changes with `exec` gone:**
 
 | | |
 |---|---|
 | Deleted | `ExecTool`, `ExecScopeResolver`, `ExecToolProperties`, `AGENT_EXEC_*`, and their tests |
-| Kept | The tool credential store and its settings page: GitHub MCP uses the stored token |
+| Kept | The tool credential store and its settings page. GitHub MCP and gateway Git operations use the owner's stored token. |
 | Lost unless the sandbox supports it | Stored credentials other than GitHub's, for `gcloud`, `aws` and similar (Q2) |
 | Changed | `coder`: allowlist and prompt move from `exec` to the new tool names; `exec` hints in the frontend, README and tool texts |
 | Needs a decision | Files in existing per-user workspaces (Q3) |
