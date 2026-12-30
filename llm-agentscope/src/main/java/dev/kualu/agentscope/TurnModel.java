@@ -2,6 +2,8 @@ package dev.kualu.agentscope;
 
 import dev.kualu.llm.AssistantTurn;
 import dev.kualu.llm.LlmException;
+import dev.kualu.llm.context.ContextTriage;
+import dev.kualu.llm.context.ShadowTriage;
 import dev.kualu.llm.TokenUsage;
 import io.agentscope.core.agent.accumulator.ToolCallsAccumulator;
 import io.agentscope.core.message.ContentBlock;
@@ -50,7 +52,10 @@ final class TurnModel implements Model {
             // The wrap-up call at the round limit offers no tools.
             boolean withTools = tools != null && !tools.isEmpty();
             Round round = new Round(withTools);
-            return delegate.stream(request(messages), withTools ? schemas : null, options)
+            List<Msg> payload = request(messages);
+            ShadowTriage.observe(ContextTriage.Role.MAIN,
+                    () -> AgentScopeTriage.project(payload, prefix.size(), withTools ? schemas : null));
+            return delegate.stream(payload, withTools ? schemas : null, options)
                     .map(round::accept)
                     .concatWith(Flux.defer(round::finish));
         }).onErrorMap(ex -> {

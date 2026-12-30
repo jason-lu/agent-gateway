@@ -1,6 +1,8 @@
 package dev.kualu.agentscope;
 
 import dev.kualu.llm.TokenUsage;
+import dev.kualu.llm.context.ContextTriage;
+import dev.kualu.llm.context.ShadowTriage;
 import dev.kualu.llm.metrics.TurnTimings;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.model.ChatResponse;
@@ -36,6 +38,9 @@ final class UsageRecordingModel implements Model {
 
     @Override
     public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+        if ("coder".equals(agentId)) {
+            ShadowTriage.observe(ContextTriage.Role.CODER, () -> AgentScopeTriage.project(messages, 0, tools));
+        }
         if (collector == null) {
             return delegate.stream(messages, tools, options);
         }
