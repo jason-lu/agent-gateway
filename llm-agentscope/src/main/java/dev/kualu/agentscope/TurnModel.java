@@ -53,10 +53,14 @@ final class TurnModel implements Model {
             boolean withTools = tools != null && !tools.isEmpty();
             Round round = new Round(withTools);
             List<Msg> payload = request(messages);
-            ShadowTriage.observe(ContextTriage.Role.MAIN,
+            var observation = ShadowTriage.observe(ContextTriage.Role.MAIN, recorder.timings(), null,
+                    delegate::getModelName,
                     () -> AgentScopeTriage.project(payload, prefix.size(), withTools ? schemas : null));
             return delegate.stream(payload, withTools ? schemas : null, options)
                     .map(round::accept)
+                    .doOnNext(ignored -> {
+                        if (observation != null) observation.reported(round.usage);
+                    })
                     .concatWith(Flux.defer(round::finish));
         }).onErrorMap(ex -> {
             LlmException failure = AgentScopeChatClient.translate(ex);

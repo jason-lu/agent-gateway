@@ -10,6 +10,7 @@ import dev.kualu.llm.TokenUsage;
 import dev.kualu.llm.client.LlmConfig;
 import dev.kualu.web.usage.InMemoryTokenUsageStore;
 import dev.kualu.web.usage.TokenUsageStore;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -96,6 +97,9 @@ class MultiAgentRuntimeTest {
 
     @Autowired
     private TokenUsageStore usageStore;
+
+    @Autowired
+    private MeterRegistry meters;
 
     @MockitoBean
     private dev.kualu.web.llm.LlmSettingsService llmSettings;
@@ -205,6 +209,19 @@ class MultiAgentRuntimeTest {
         assertThat(rows).extracting(InMemoryTokenUsageStore.Event::agentId).containsExactly(null, "coder");
         assertThat(rows.get(0).usage()).isEqualTo(new TokenUsage(220, 22, 242, 0, 0));
         assertThat(rows.get(1).usage()).isEqualTo(new TokenUsage(110, 11, 121, 0, 0));
+
+        // The SSE response closes just before the per-turn metrics flush.
+        checkShadowInput("MAIN", 220);
+        checkShadowInput("CODER", 110);
+    }
+
+    private void checkShadowInput(String role, int expected) {
+        if (!"shadow".equalsIgnoreCase(System.getenv("AGENT_CONTEXT_TRIAGE_" + role + "_MODE"))) return;
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            var counter = meters.find("agent.triage.tokens").tags("role", role, "kind", "input").counter();
+            assertThat(counter).isNotNull();
+            assertThat(counter.count()).isEqualTo(expected);
+        });
     }
 
     // ---------------------------------------------------------------- SSE + upstream fixtures

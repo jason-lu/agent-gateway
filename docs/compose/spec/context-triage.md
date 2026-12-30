@@ -9,6 +9,24 @@ source: master
 
 ## Implementation status
 
+### Delivered and verified on 2026-12-30
+
+PR [#37](https://github.com/jason-lu/agent-gateway/pull/37) merged as
+`1cae655`. The backend JAR was deployed and its checksum verified. Both
+shadow flags were verified on the running Java process after restart. The
+health endpoint reported UP with database connectivity and an LLM configured.
+The first log check found no chat turns since restart. That observation
+establishes no production savings or quality result.
+
+| Area | Verified scope |
+| --- | --- |
+| Selection | Groups tool calls with results, ranks prior exchanges, protects current task content and creates plain-text head/tail excerpts without mutating history. |
+| Integration | Main ToolLoop, main AgentScope TurnModel and coder UsageRecordingModel observe requests. Shadow passes the original payload through. |
+| Instructions | Resolver supports scoped lookup, inheritance, deduplication, refresh and a budget. Tests use simulated readers. Live sandbox discovery is pending. |
+| Tests | Both Gradle suites, `:llm-core:test` and `:llm-agentscope:test`, passed with shadow enabled, including nine new tests. |
+
+### Operating the deployed build (1cae655)
+
 The first increment measures requests in both main loops and the coder model.
 Set `AGENT_CONTEXT_TRIAGE_MAIN_MODE=shadow` or
 `AGENT_CONTEXT_TRIAGE_CODER_MODE=shadow` independently. Other values leave the
@@ -17,8 +35,56 @@ in place of `MODE`. Look for `context-triage mode=shadow` in application logs.
 Counts use a provisional UTF-8 size estimate. They cannot establish provider
 window safety. No model input is changed.
 
-The remaining sections describe the target behavior. Enforcement, model-specific
-limits, Spring configuration, sandbox reader integration, and the durable archive
+Production settings live in the systemd drop-in
+`/etc/systemd/system/agent-web.service.d/context-triage.conf`. The current
+observer logs role, counter, target, decision, before/after estimates, omitted
+groups, excerpt count, reason and microseconds on successful evaluation.
+Projection exceptions log only role and exception type with reason unavailable.
+There is no per-request join to billed usage or task outcomes yet.
+
+### Measurement increment (local, not deployed)
+
+The new observer emits an invocation ID and turn ID, plus a run ID for coder.
+Both chat endpoints drain the collector once at turn completion. Each row links
+the decision to the final reported usage for that call. Missing usage remains
+null. The existing billing store is unchanged. Projection failures produce
+UNAVAILABLE and blocked decisions have no estimated token pair in PostgreSQL.
+There is no new record in off mode.
+
+Flyway V19 creates `agent.context_triage_events` for PostgreSQL deployments.
+Writes check session ownership and deletion cascades from the session. Events
+are best effort. A process crash before flush or a failed batch can lose
+measurements. The memory profile only exports aggregate meters and logs.
+After deployment, import the updated [Grafana dashboard](../../../ops/grafana-dashboard.json)
+and check the six triage panels against the Prometheus scrape. Coverage here
+uses observed calls, so it cannot detect a completely missing turn.
+
+An operator can check weighted estimates against the persisted sample over
+the last 24 hours. NULL results mean that no usable denominator was available.
+
+```sql
+select agent_role, model, count(*) as observed,
+       count(estimated_after) as valid, count(prompt_tokens) as reported,
+       count(*) filter (where decision = 'SELECTED') as selected,
+       1 - sum(estimated_after)::numeric / nullif(sum(estimated_before), 0) as estimated_reduction,
+       percentile_cont(0.95) within group (order by selection_micros) / 1000 as p95_ms
+from agent.context_triage_events
+where started_at >= now() - interval '24 hours' and mode = 'shadow'
+group by agent_role, model;
+```
+
+**Local verification.** With both shadow modes enabled, the three Gradle
+suites passed 898 tests. The optional AgentScope live smoke test was skipped.
+The first web run had nine failures because the local dotenv selected ReAct
+for default-loop tests. Rerunning with `AGENT_TURN_LOOP=tool-loop` for the
+test process restored the expected default. The dedicated ReAct tests select
+their own loop. A focused rerun verified the actual exported input totals
+of 220 main and 110 coder tokens in both loops against a scripted upstream.
+Embedded PostgreSQL verified V19, ownership, idempotent inserts and deletion.
+The Prometheus scrape and dashboard JSON were checked locally. The panels
+have not been tested against a deployed Grafana instance.
+
+Enforcement, model-specific limits, Spring configuration, sandbox reader integration, and the durable archive
 are pending. The instruction resolver currently runs against test readers only.
 
 ## [S1] Problem
@@ -243,7 +309,7 @@ request. If the main agent runs the build directly, its own policy applies.
   a side-effecting tool as a context recovery mechanism.
 * Emit one decision per model call with role, round, mode, counter type, budget,
   before/after tokens, omitted groups, excerpt count, elapsed time and reason.
-  Correlate using existing turn/run identifiers in logs only. Exclude prompts,
+  Use opaque correlation IDs in restricted logs and evaluation records only. Exclude prompts,
   paths, arguments and output text. Keep metric labels low-cardinality.
 * Retain provider usage as the billing source. Compare total input, cached input,
   rounds, repeat tool calls, latency and completion rate per task. Shadow savings
@@ -301,7 +367,95 @@ keeping summaries and digests labeled as derived. Mark legacy gaps explicitly.
 Previously replaced outputs and unrecorded child runs cannot be recovered by
 migration. Archive writes are independent of triage mode, including off.
 
-## [S3] Out of scope
+## [S3] Measurement plan
+
+### [S3.1] Capture a baseline
+
+**Instrumentation scope.** Instrument each shadow invocation
+in both main loops and the coder. Capture the last reported provider usage,
+including cached tokens, against the same decision. Use one opaque turn ID
+as the initial task ID and a distinct ID per invocation. Flush metadata at
+turn completion through TurnMetrics to PostgreSQL and Micrometer. Extend the
+existing Grafana dashboard. Leave billing, provider requests and off mode
+unchanged. Verify with synthetic known totals, missing usage, projection
+failure, duplicate completion and mixed main/child calls, then run the module
+tests. Paired replay and enforcement remain separate increments.
+
+Measure one decision per model invocation, including retries and tool rounds.
+Use an original user turn plus all its child runs as the default task unit.
+For multi-turn benchmarks, assign one task ID and define completion before
+running either variant. Report main and coder separately and combine their
+individual provider calls exactly once for end-to-end totals. Do not add
+child usage again from a parent aggregate.
+
+PostgreSQL records, separate from the transcript archive in S2.8. The first
+table uses turn ID as task ID. The second table is planned for paired replay.
+
+| Record | Fields and purpose |
+| --- | --- |
+| `context_triage_events` | Unique invocation ID, opaque session, task, turn and run IDs, timestamp, role, round, model, policy version, mode, decision, reason, target, estimated before/after tokens, omissions, excerpts and elapsed microseconds. Join actual provider input, cached input and output by invocation ID. |
+| `context_triage_evaluations` | Pair ID, fixture version, variant, model settings, linked invocation IDs, completion verdict, rubric scores, instruction violations, tool counts, elapsed time, cost and pricing version. |
+
+Scope records to their owner and apply retention and deletion rules. Exclude
+prompt bodies, tool output and project paths. Use aggregate Grafana panels
+by role, model, policy version and input size. Never use session IDs as labels.
+
+### [S3.2] Calculate metrics
+
+| Metric | Calculation |
+| --- | --- |
+| Estimated input reduction | `1 - sum(after) / sum(before)` across valid SELECTED and UNCHANGED requests, including unchanged traffic. |
+| Activation and coverage | SELECTED / valid decisions, and valid decisions / eligible invocations. Show BLOCKED, unavailable and missing counts separately. |
+| Selection overhead | P50, P95 and P99 of elapsed microseconds divided by 1,000 for milliseconds. Report missing timings. |
+| Estimate calibration | Compare original-input estimates with actual provider input on the same shadow calls. Track underestimation by model and media type. |
+| Task success | Completed tasks / all attempted tasks in each variant. Count errors and timeouts as failures. |
+| Cost per completion | Total billed cost of all attempts, including failures and retries, divided by completed tasks. Apply the provider's rates to uncached input, cached input and output separately. |
+| Tool overhead | Compare mean calls per attempted task, repeated reads, and end-to-end P95 latency across variants. |
+
+For example, a 40K to 20K selection and a 10K unchanged request yield 40%
+estimated reduction. A blocked request with a zero placeholder for after
+contributes no savings. Report zero denominators as unavailable. Only actual
+provider usage from replay or enforced traffic can support a cost comparison.
+
+### [S3.3] Paired replay
+
+1. Start with versioned fixtures from the acceptance tests. Add authorized,
+   redacted historical samples stratified by role, language, tool use and
+   original input size. Define long tasks using the baseline exceeding its
+   role target at least once. Report legacy gaps and exclusions.
+2. Freeze the same pre-answer snapshot, model version, sampling parameters,
+   tool schemas and task rubric for both arms. Run A with original context
+   and B with the proposed selection. Keep expected answers and future
+   messages out of inputs. Repeat noisy cases using matched seeds if supported.
+3. Replay recorded results only for matching tool requests. Mark divergent
+   calls for review. Run new coding actions only in disposable isolated
+   workspaces with fixture data. Never replay writes against live services.
+4. Check builds, tests, required changes, project constraints and repeated
+   reads for coding tasks. For general chat, randomize answer order and use
+   a blinded rubric covering correctness, completeness and instruction
+   following. Human-review a sample plus disagreements and critical failures.
+5. Report paired differences with sample sizes and 95% confidence intervals
+   grouped by task. Keep a held-out set for final evaluation. Missing or
+   insufficient evidence pauses promotion.
+
+### [S3.4] Proposed promotion gates
+
+Calibrate these starting thresholds on baseline data before evaluating the
+held-out set. No production threshold has been demonstrated yet.
+
+| Stage | Proposed requirement |
+| --- | --- |
+| Shadow | At least 30% estimated input reduction on long tasks, P95 selection under 50 ms, no invalid batches or unexpected selection failures. |
+| Replay and canary | At least 25% lower cost per completed long task, success-rate difference lower confidence bound at least -1 percentage point, and no more than 10% additional tool calls per task. |
+| All stages | Zero critical instruction violations and zero invalid provider requests caused by selection. Review every blocked case before promotion. |
+
+After enforcement exists, start with main traffic, then evaluate coder
+independently. Assign sessions consistently to 5%, then 25%, then 100%
+enforcement. Keep a concurrent baseline until final promotion. Review each
+stage against the gates and revert the affected role to shadow or off on
+regression. The current build supports only shadow and off.
+
+## [S4] Out of scope
 
 Changing delegation triggers, adding a routing model, vector retrieval, new
 persistent task state, permission changes and UI work are separate decisions.
@@ -339,17 +493,23 @@ This feature must work even when the main agent never invokes `delegate_coder`.
 
 ## Tasks and rollout
 
+- [x] Merge the initial selector, three observer integrations and resolver tests.
+- [x] Deploy the backend, enable both shadow flags and verify service health.
+- [ ] Verify live decisions for main and coder, including a confirmed delegation.
+- [x] Add per-invocation correlation, usage joins and aggregate Grafana panels.
+- [ ] Deploy the measurement increment, verify V19 and import the Grafana dashboard.
 - [ ] Build fixed replay fixtures and record baseline task outcomes and usage.
 - [ ] Migrate PostgreSQL, capture main and child events before compression,
       and test recovery, idempotency, access control and deletion after restart.
 - [ ] Implement sandbox-backed instruction discovery, target tracking and
       scoped refresh for both coding paths. Test precedence and budget failures.
-- [ ] Implement core selection and property tests for determinism, order, valid
+- [ ] Extend selector coverage with property tests for determinism, order, valid
       tool groups, non-mutation and hard limits.
-- [ ] Add configuration and main-loop adapters. Run both main paths in shadow.
+- [ ] Add Spring configuration, calibrated model limits and enforcement adapters.
+- [ ] Run paired replay and publish results against the S3.4 gates.
 - [ ] Enable main enforcement on a canary after all acceptance fixtures pass,
       estimates fit the safety margin and oversized fixtures show lower input.
-- [ ] Add the run-local coder adapter and repeat shadow and canary checks using
+- [ ] Repeat shadow and canary checks for coder using
       explicit delegation fixtures. Verify actual child starts in logs.
 - [ ] Compare completed tasks against baseline. Roll back the affected role to
       off if constraints disappear, invalid requests occur or repeat calls erase

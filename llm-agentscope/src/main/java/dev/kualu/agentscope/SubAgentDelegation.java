@@ -214,7 +214,7 @@ public final class SubAgentDelegation {
         DelegateTool(SubAgentRegistry.Offered offered, Model model, Turn turn) {
             this.definition = offered.definition();
             this.tools = offered.tools();
-            this.model = new UsageRecordingModel(model, turn.collector, definition.id());
+            this.model = model;
             this.turn = turn;
         }
 
@@ -326,7 +326,7 @@ public final class SubAgentDelegation {
                     .name(definition.id())
                     .description(definition.description())
                     .sysPrompt(definition.systemPrompt())
-                    .model(model)
+                    .model(new UsageRecordingModel(model, turn.collector, definition.id(), run.runId))
                     .toolkit(toolkit)
                     .maxIters(definition.maxRounds())
                     .modelExecutionConfig(AgentScopeChatClient.NO_RETRY_NO_CAP)

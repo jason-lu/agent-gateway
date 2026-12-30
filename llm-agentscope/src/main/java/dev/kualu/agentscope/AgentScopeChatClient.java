@@ -115,6 +115,9 @@ public final class AgentScopeChatClient implements ChatModelClient {
         return config;
     }
 
+    @Override
+    public String modelName() { return model.getModelName(); }
+
     /** The underlying AgentScope model, for agents built on it (sub-agent delegation). */
     Model model() {
         return model;

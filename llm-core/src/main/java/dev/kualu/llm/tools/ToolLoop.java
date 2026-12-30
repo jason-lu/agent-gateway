@@ -214,7 +214,7 @@ public final class ToolLoop implements TurnRunner {
             for (int round = 0; round < maxRounds; round++) {
                 streamed.setLength(0);
                 long askStart = System.nanoTime();
-                ShadowTriage.main(payload, taskStart, toolSet.specs());
+                var observation = ShadowTriage.main(payload, taskStart, toolSet.specs(), client::modelName);
                 AssistantTurn turn = ask(payload, delta -> {
                     TurnTimings.recordFirstDelta();
                     streamed.append(delta);
@@ -222,6 +222,7 @@ public final class ToolLoop implements TurnRunner {
                         onDelta.accept(delta);
                     }
                 }, stream, toolSet);
+                if (observation != null) observation.reported(turn.usage());
                 // The round is complete: its text is in the turn, no longer a partial.
                 streamed.setLength(0);
                 TurnTimings.recordLlmRound((System.nanoTime() - askStart) / 1_000_000);

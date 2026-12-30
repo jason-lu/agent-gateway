@@ -243,7 +243,7 @@ public class SessionController {
             String reply = chatService.chat(session, body.content(), body.images(), body.providerId(), body.model());
             return new MessageResponse(reply, timings.tokenUsage());
         } finally {
-            turnMetrics.complete("send", id, timings);
+            turnMetrics.completeChat("send", username, id, timings);
             TurnTimings.clear();
         }
     }
@@ -333,7 +333,7 @@ public class SessionController {
                     emitter.completeWithError(ex);
                 }
             } finally {
-                turnMetrics.complete("stream", id, timings);
+                turnMetrics.completeChat("stream", username, id, timings);
                 TurnTimings.clear();
             }
         });
