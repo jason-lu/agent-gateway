@@ -8,6 +8,7 @@ import dev.kualu.llm.ToolCall;
 import dev.kualu.llm.ToolEvent;
 import dev.kualu.llm.ToolSpec;
 import dev.kualu.llm.client.ChatModelClient;
+import dev.kualu.llm.context.ShadowTriage;
 import dev.kualu.llm.memory.ConversationMemory;
 import dev.kualu.llm.metrics.TurnTimings;
 import org.slf4j.Logger;
@@ -203,6 +204,7 @@ public final class ToolLoop implements TurnRunner {
             // lead the conversation; like the policy they never enter memory.
             payload.addAll(insertAt, preamble);
         }
+        int taskStart = payload.size();
         payload.add(userTurn);
         List<ChatMessage> turns = new ArrayList<>();
         StringBuilder reply = new StringBuilder();
@@ -212,6 +214,7 @@ public final class ToolLoop implements TurnRunner {
             for (int round = 0; round < maxRounds; round++) {
                 streamed.setLength(0);
                 long askStart = System.nanoTime();
+                ShadowTriage.main(payload, taskStart, toolSet.specs());
                 AssistantTurn turn = ask(payload, delta -> {
                     TurnTimings.recordFirstDelta();
                     streamed.append(delta);
