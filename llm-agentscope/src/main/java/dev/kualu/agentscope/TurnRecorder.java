@@ -39,6 +39,8 @@ final class TurnRecorder {
     private final boolean streamed;
     private final TurnTimings timings;
 
+    TurnTimings timings() { return timings; }
+
     private final List<Round> rounds = new ArrayList<>();
     private final Set<String> callIds = new HashSet<>();
     private final StringBuilder reply = new StringBuilder();

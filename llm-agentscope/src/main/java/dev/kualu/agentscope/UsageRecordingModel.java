@@ -30,7 +30,10 @@ final class UsageRecordingModel implements Model {
 
     private final String agentId;
 
-    UsageRecordingModel(Model delegate, TurnTimings collector, String agentId) {
+    private final String runId;
+
+    UsageRecordingModel(Model delegate, TurnTimings collector, String agentId, String runId) {
+        this.runId = runId;
         this.delegate = Objects.requireNonNull(delegate, "delegate");
         this.collector = collector;
         this.agentId = Objects.requireNonNull(agentId, "agentId");
@@ -38,17 +41,20 @@ final class UsageRecordingModel implements Model {
 
     @Override
     public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
-        if ("coder".equals(agentId)) {
-            ShadowTriage.observe(ContextTriage.Role.CODER, () -> AgentScopeTriage.project(messages, 0, tools));
-        }
-        if (collector == null) {
-            return delegate.stream(messages, tools, options);
-        }
+        return Flux.defer(() -> observeStream(messages, tools, options));
+    }
+
+    private Flux<ChatResponse> observeStream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+        var observation = "coder".equals(agentId)
+                ? ShadowTriage.observe(ContextTriage.Role.CODER, collector, runId, delegate::getModelName,
+                        () -> AgentScopeTriage.project(messages, 0, tools)) : null;
+        if (collector == null) return delegate.stream(messages, tools, options);
         AtomicReference<TokenUsage> last = new AtomicReference<>();
         return delegate.stream(messages, tools, options)
                 .doOnNext(response -> {
                     if (response.getUsage() != null) {
                         last.set(AgentScopeChatClient.toUsage(response.getUsage()));
+                        if (observation != null) observation.reported(last.get());
                     }
                 })
                 .doFinally(signal -> {

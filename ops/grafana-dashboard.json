@@ -146,6 +146,177 @@
         { "refId": "A", "expr": "sum(jvm_memory_used_bytes{area=\"heap\"})", "legendFormat": "heap" },
         { "refId": "B", "expr": "process_cpu_usage * 100", "legendFormat": "cpu %" }
       ]
+    },
+    {
+      "type": "timeseries",
+      "title": "上下文筛选 · 预计输入减少比例",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1 - sum by (role) (rate(agent_triage_estimated_total{stage=\"after\"}[$__rate_interval])) / sum by (role) (rate(agent_triage_estimated_total{stage=\"before\"}[$__rate_interval]))",
+          "legendFormat": "{{role}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "上下文筛选 · 每秒请求数",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (role, decision, usage) (rate(agent_triage_requests_total[$__rate_interval]))",
+          "legendFormat": "{{role}} {{decision}} {{usage}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "上下文筛选 · 选择耗时",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, role) (rate(agent_triage_selection_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "{{role}} P50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le, role) (rate(agent_triage_selection_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "{{role}} P95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le, role) (rate(agent_triage_selection_seconds_bucket[$__rate_interval])))",
+          "legendFormat": "{{role}} P99"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "上下文筛选 · 实际用量（缓存包含在输入中）",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (role, kind) (rate(agent_triage_tokens_total[$__rate_interval]))",
+          "legendFormat": "{{role}} {{kind}} tokens/s"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "上下文筛选 · 原始输入估算偏差",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (role) (rate(agent_triage_calibration_total{source=\"estimate\"}[$__rate_interval])) / sum by (role) (rate(agent_triage_calibration_total{source=\"provider\"}[$__rate_interval])) - 1",
+          "legendFormat": "{{role}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "上下文筛选 · 有效覆盖率与触发率",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (role) (rate(agent_triage_requests_total{decision=~\"SELECTED|UNCHANGED\"}[$__rate_interval])) / sum by (role) (rate(agent_triage_requests_total[$__rate_interval]))",
+          "legendFormat": "{{role}} 有效覆盖率"
+        },
+        {
+          "refId": "B",
+          "expr": "(sum by (role) (rate(agent_triage_requests_total{decision=\"SELECTED\"}[$__rate_interval])) or 0 * sum by (role) (rate(agent_triage_requests_total[$__rate_interval]))) / sum by (role) (rate(agent_triage_requests_total{decision=~\"SELECTED|UNCHANGED\"}[$__rate_interval]))",
+          "legendFormat": "{{role}} 触发率"
+        }
+      ]
     }
   ]
 }

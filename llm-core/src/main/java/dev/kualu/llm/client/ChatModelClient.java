@@ -26,6 +26,8 @@ import java.util.function.Consumer;
  * </ul>
  */
 public interface ChatModelClient {
+    default String modelName() { return null; }
+
 
     /** The connection this client talks to (base URL, model, idle timeout). */
     LlmConfig config();

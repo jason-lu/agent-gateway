@@ -1,6 +1,10 @@
 package dev.kualu.llm.metrics;
 
 import dev.kualu.llm.TokenUsage;
+import dev.kualu.llm.context.TriageMeasurement.Invocation;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
 
 /**
  * Per-turn timing collector. One instance is bound to the thread that starts a
@@ -16,6 +20,23 @@ public final class TurnTimings {
     private static final InheritableThreadLocal<TurnTimings> BOUND = new InheritableThreadLocal<>();
 
     private final long startedNanos = System.nanoTime();
+    private final List<Invocation> triage = new ArrayList<>();
+    private UUID turnId;
+
+    public synchronized UUID turnId() {
+        if (turnId == null) turnId = UUID.randomUUID();
+        return turnId;
+    }
+
+    public synchronized void track(Invocation invocation) {
+        triage.add(invocation);
+    }
+
+    public synchronized List<Invocation> drainTriage() {
+        List<Invocation> snapshot = List.copyOf(triage);
+        triage.clear();
+        return snapshot;
+    }
 
     private boolean loadRecorded;
     private long loadSqlMs;

@@ -7,6 +7,9 @@ import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import java.util.Optional;
 
 import java.time.Duration;
 
@@ -22,9 +25,21 @@ public class TurnMetrics {
     private static final Logger log = LoggerFactory.getLogger(TurnMetrics.class);
 
     private final MeterRegistry registry;
+    private final TriageMetrics triage;
 
     public TurnMetrics(MeterRegistry registry) {
+        this(registry, Optional.empty());
+    }
+
+    @Autowired
+    public TurnMetrics(MeterRegistry registry, Optional<JdbcTemplate> jdbc) {
         this.registry = registry;
+        this.triage = new TriageMetrics(registry, jdbc.orElse(null));
+    }
+
+    public void completeChat(String endpoint, String owner, String sessionId, TurnTimings timings) {
+        complete(endpoint, sessionId, timings);
+        triage.flush(owner, sessionId, timings);
     }
 
     public void complete(String endpoint, String sessionId, TurnTimings timings) {
