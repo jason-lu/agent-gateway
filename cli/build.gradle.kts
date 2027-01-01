@@ -33,3 +33,9 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
 }
+
+tasks.register<JavaExec>("triageReplay") {
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "dev.kualu.TriageReplay"
+    workingDir = rootProject.projectDir
+}

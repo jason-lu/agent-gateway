@@ -50,7 +50,7 @@ class TriageMetricsTest {
         assertEquals(300, registry.get("agent.triage.tokens").tags("role", "CODER", "kind", "input").counter().count());
         String scrape = registry.scrape();
         assertFalse(scrape.contains("private-"));
-        for (String metric : List.of("selection_seconds_bucket", "requests_total", "estimated_total",
+        for (String metric : List.of("selection_seconds_bucket", "requests_total", "estimated_total", "failures_total",
                 "tokens_total", "calibration_total")) assertTrue(scrape.contains("agent_triage_" + metric), metric);
     }
 

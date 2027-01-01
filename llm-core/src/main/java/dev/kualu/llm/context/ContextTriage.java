@@ -28,8 +28,8 @@ public final class ContextTriage {
         return (int) ((text.getBytes(StandardCharsets.UTF_8).length + 2L) / 3);
     }
 
-    private static long cost(ChatMessage m) {
-        long n = 12L + estimate(m.content());
+    private static long fixedCost(ChatMessage m) {
+        long n = 12L;
         if (m.toolCallId() != null) n += estimate(m.toolCallId());
         if (m.toolCalls() != null) {
             for (ToolCall c : m.toolCalls())
@@ -45,10 +45,16 @@ public final class ContextTriage {
             throw new IllegalArgumentException("Missing task boundary or schema cost");
         long before = schemaTokens;
         long tools = 0;
-        for (ChatMessage m : input) {
+        long[] fixedCosts = new long[input.size()];
+        int[] textCosts = new int[input.size()];
+        for (int index = 0; index < input.size(); index++) {
+            ChatMessage m = input.get(index);
             if (m.images() != null) return blocked(0, "unpriced-media");
-            before += cost(m);
-            if ("tool".equals(m.role())) tools += estimate(m.content());
+            textCosts[index] = estimate(m.content());
+            fixedCosts[index] = fixedCost(m);
+            if ("tool".equals(m.role())) tools += textCosts[index];
+            else fixedCosts[index] += textCosts[index];
+            before += fixedCosts[index] + ("tool".equals(m.role()) ? textCosts[index] : 0);
         }
         List<Group> groups = new ArrayList<>();
         int latest = -1;
@@ -123,12 +129,13 @@ public final class ContextTriage {
             boolean pinned = k < required.size();
             int results = 0;
             long fixed = 0;
-            for (ChatMessage m : input.subList(g.start, g.end)) {
-                fixed += cost(m);
-                if ("tool".equals(m.role())) {
-                    fixed -= estimate(m.content());
-                    results++;
-                }
+            for (int i = g.start; i < g.end; i++) {
+                fixed += fixedCosts[i];
+                if ("tool".equals(input.get(i).role())) results++;
+            }
+            if (!pinned && used + fixed > target) {
+                omitted++;
+                continue;
             }
             long available = target - used - fixed;
             if (pinned && available < 32L * results) available = budget.hardLimit() - used - fixed;
@@ -139,11 +146,12 @@ public final class ContextTriage {
                 ChatMessage m = input.get(i);
                 if ("tool".equals(m.role())) {
                     int share = allowance / results--;
-                    if (estimate(m.content()) > share && share >= 32 && plain(m.content())) {
+                    int tokens = textCosts[i];
+                    if (tokens > share && share >= 32 && plain(m.content())) {
                         m = ChatMessage.tool(excerpt(m.content(), share), m.toolCallId());
+                        tokens = estimate(m.content());
                         changed++;
                     }
-                    int tokens = estimate(m.content());
                     allowance = Math.max(0, allowance - tokens);
                     amount += tokens;
                 }
@@ -173,14 +181,45 @@ public final class ContextTriage {
         return !stripped.startsWith("{") && !stripped.startsWith("[");
     }
 
+    private static final Pattern DIAGNOSTIC = Pattern.compile(
+            "(?i)\\b(?:error|failed|failure|exception|fatal|assertionerror|traceback)\\b|错误|失败|异常");
+
+    private static String gap(int bytes) {
+        return "\n[omitted " + bytes + " bytes]\n";
+    }
+
     private static String excerpt(String text, int tokens) {
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         int head = (tokens * 3 - 48) / 2;
         int tail = bytes.length - head;
         while ((bytes[head] & 0xc0) == 0x80) head--;
         while ((bytes[tail] & 0xc0) == 0x80) tail++;
+        if (tokens >= 96) {
+            var match = DIAGNOSTIC.matcher(text);
+            if (match.find()) {
+                int at = text.substring(0, match.start()).getBytes(StandardCharsets.UTF_8).length;
+                // Reserve two gap markers, a bounded diagnostic window and both ends.
+                int window = (tokens * 3 - 80) / 2;
+                int endSize = window / 2;
+                int start = Math.max(endSize, at - window / 3);
+                int end = Math.min(bytes.length - endSize, start + window);
+                if (at >= endSize && at + 24 < bytes.length - endSize) {
+                    head = endSize;
+                    tail = bytes.length - endSize;
+                    while ((bytes[head] & 0xc0) == 0x80) head--;
+                    while ((bytes[start] & 0xc0) == 0x80) start++;
+                    while ((bytes[end] & 0xc0) == 0x80) end--;
+                    while ((bytes[tail] & 0xc0) == 0x80) tail++;
+                    return new String(bytes, 0, head, StandardCharsets.UTF_8)
+                            + (start > head ? gap(start - head) : "")
+                            + new String(bytes, start, end - start, StandardCharsets.UTF_8)
+                            + (tail > end ? gap(tail - end) : "")
+                            + new String(bytes, tail, bytes.length - tail, StandardCharsets.UTF_8);
+                }
+            }
+        }
         return new String(bytes, 0, head, StandardCharsets.UTF_8)
-                + "\n[omitted " + (tail - head) + " bytes]\n"
+                + gap(tail - head)
                 + new String(bytes, tail, bytes.length - tail, StandardCharsets.UTF_8);
     }
 
@@ -193,15 +232,28 @@ public final class ContextTriage {
     }
 
     private static void collectTerms(String text, Set<String> query, Set<String> terms) {
-        var matcher = TERM.matcher(text.toLowerCase(Locale.ROOT));
+        if (query != null && terms.size() == query.size()) return;
+        String lower = text.toLowerCase(Locale.ROOT);
+        // A short query often shares no identifiers with a large log. Avoid tokenizing
+        // the entire log when even a substring match is impossible.
+        int attainable = query == null ? Integer.MAX_VALUE : query.size();
+        if (query != null && query.size() <= 32 && lower.length() > 512) {
+            attainable = terms.size();
+            for (String term : query)
+                if (!terms.contains(term) && lower.contains(term)) attainable++;
+            if (attainable == terms.size()) return;
+        }
+        var matcher = TERM.matcher(lower);
         while (matcher.find()) {
-            if (query != null && terms.size() == query.size()) break;
+            if (terms.size() == attainable) break;
             String word = matcher.group();
             if (Character.UnicodeScript.of(word.codePointAt(0)) == Character.UnicodeScript.HAN) {
-                int[] chars = word.codePoints().toArray();
-                for (int i = 1; i < chars.length; i++) {
-                    String pair = new String(chars, i - 1, 2);
+                for (int i = 0; i < word.length();) {
+                    int next = word.offsetByCodePoints(i, 1);
+                    if (next == word.length()) break;
+                    String pair = word.substring(i, word.offsetByCodePoints(next, 1));
                     if (query == null || query.contains(pair)) terms.add(pair);
+                    i = next;
                 }
             }
             if (query == null || query.contains(word)) terms.add(word);

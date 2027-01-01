@@ -19,10 +19,20 @@ class ShadowTriageTest {
         call.reported(new TokenUsage(120, 20, 140, 0, 32));
         call.reported(new TokenUsage(120, 22, 142, 0, 32));
         assertEquals("UNAVAILABLE", call.measurement.decision());
+        assertEquals("projection-error", call.measurement.reason());
         assertFalse(call.measurement.toString().contains("private prompt"));
         assertEquals(22, turn.drainTriage().getFirst().usage().completionTokens());
         assertNull(turn.tokenUsage());
         assertTrue(turn.drainTriage().isEmpty());
+    }
+
+    @Test void classifiedFailuresUseOnlyBoundedLabels() {
+        for (var issue : ShadowTriage.Issue.values()) {
+            var call = ShadowTriage.measure(ContextTriage.Role.CODER, null, "run", () -> "model",
+                    () -> { throw new ShadowTriage.ProjectionFailure(issue); }, "TEST_TRIAGE_");
+            assertEquals(issue.name().toLowerCase(java.util.Locale.ROOT).replace('_', '-'),
+                    call.measurement.reason());
+        }
     }
 
     @Test void distinctInvocationIdsAndNoPayloadRetention() {
