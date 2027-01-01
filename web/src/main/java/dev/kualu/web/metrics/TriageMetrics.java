@@ -24,7 +24,7 @@ final class TriageMetrics {
               (invocation_id, session_id, turn_id, run_id, round_number, started_at, agent_role, model,
                policy_version, mode, target, decision, reason, estimated_before, estimated_after,
                omitted_groups, excerpts, selection_micros, prompt_tokens, cached_tokens, completion_tokens)
-            select ?, s.id, ?, ?, ?, ?, ?, ?, 'utf8-v1', 'shadow', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            select ?, s.id, ?, ?, ?, ?, ?, ?, 'utf8-v2', 'shadow', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             from agent.sessions s where s.id = ?::uuid and s.owner = ?
             on conflict (invocation_id) do nothing
             """;
@@ -72,6 +72,9 @@ final class TriageMetrics {
 
     private void record(TriageMeasurement m, TokenUsage usage) {
         String role = m.role().name();
+        if (!m.valid()) {
+            registry.counter("agent.triage.failures", "role", role, "reason", m.reason()).increment();
+        }
         registry.counter("agent.triage.requests", "role", role, "decision", m.decision(),
                 "usage", usage == null ? "missing" : "reported").increment();
         Timer.builder("agent.triage.selection").tag("role", role).publishPercentileHistogram()

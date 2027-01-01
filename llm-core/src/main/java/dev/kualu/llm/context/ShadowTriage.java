@@ -21,6 +21,15 @@ public final class ShadowTriage {
 
     public record Input(List<ChatMessage> messages, int taskStart, long schemaTokens) {}
 
+    /** Only these fixed labels may cross the SDK boundary into logs and metrics. */
+    public enum Issue { UNSUPPORTED_RESULT, UNSUPPORTED_CONTENT, MIXED_RESULT, UNSUPPORTED_ROLE,
+        MISSING_TASK, INVALID_TOOL_CALL, INVALID_TOOL_RESULT }
+
+    public static final class ProjectionFailure extends IllegalArgumentException {
+        private final Issue issue;
+        public ProjectionFailure(Issue issue) { this.issue = issue; }
+    }
+
     public static Invocation main(List<ChatMessage> messages, int taskStart, List<ToolSpec> tools,
                                   Supplier<String> model) {
         return observe(Role.MAIN, TurnTimings.current(), null, model,
@@ -43,22 +52,27 @@ public final class ShadowTriage {
         int target = 0;
         String name = null;
         ContextTriage.Result result = null;
+        String failureReason = "invalid-settings";
         try {
             target = setting(prefix + "INPUT_TARGET", role == Role.MAIN ? 32768 : 49152);
             int tools = setting(prefix + "TOOL_TEXT_TARGET", role == Role.MAIN ? 8192 : 32768);
             // No known model window in this preview. Measure against the soft target only.
             var budget = new Budget(target, tools, Integer.MAX_VALUE);
+            failureReason = "projection-error";
             Input request = input.get();
+            failureReason = "selection-error";
             result = ContextTriage.select(request.messages(), request.taskStart(), role,
                     budget, request.schemaTokens());
+        } catch (ProjectionFailure failure) {
+            failureReason = failure.issue.name().toLowerCase(java.util.Locale.ROOT).replace('_', '-');
         } catch (RuntimeException failure) {
-            // Unsupported projection or configuration. Still correlate actual usage.
+            // Only the phase is safe to report. Never include exception messages or payloads.
         }
         long micros = (System.nanoTime() - started) / 1000;
         try { name = model.get(); } catch (RuntimeException ignored) { /* optional metadata */ }
         var event = new TriageMeasurement(UUID.randomUUID(), timestamp, role, runId, name, target,
                 result == null ? "UNAVAILABLE" : result.decision().name(),
-                result == null ? "unavailable" : result.reason(),
+                result == null ? failureReason : result.reason(),
                 result == null ? 0 : result.before(), result == null ? 0 : result.after(),
                 result == null ? 0 : result.omittedGroups(), result == null ? 0 : result.excerpts(), micros);
         Invocation invocation = new Invocation(event);

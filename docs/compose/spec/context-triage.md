@@ -1,13 +1,120 @@
 ---
 feature: context-triage
 status: in-progress
-updated: 2026-12-30
+updated: 2027-01-01
 source: master
 ---
 
 # Context triage for chat and coding agents
 
 ## Implementation status
+
+### Reliability and evaluation increment (local, 2027-01-01)
+
+Production V19 is live. The initial four-session sample had 58 valid main
+calls, 43.03% estimated reduction on long turns and 63.1 ms main P95. Only
+2 of 21 coder calls projected successfully. The missing error detail prevents
+attributing those failures to a specific SDK block.
+
+- [x] Reproduce unsupported histories in tests, handle supported SDK metadata
+      and classify remaining failures without exposing content. Verify repeated
+      coder rounds and unchanged provider requests.
+- [x] Reduce redundant selection work and measure latency with repeatable fixtures.
+- [x] Fit model and role calibration on earlier turns and evaluate on later
+      turns. Keep raw estimates and reject unsupported extrapolation.
+- [x] Run paired original and selected context replay with fixed evidence,
+      compare answers, and report cache-aware cost using supplied rates.
+      No live shell replay, production writes or enforcement. Report missing
+      evidence explicitly. Keep S3.4 as the gate for any later rollout.
+- [ ] Verify production coder coverage and latency after deployment. Obtain
+      model-specific rate cards and repeat on the production model before
+      drawing conclusions about cost or quality.
+
+**Local results.** The previous adapter failed at round 3 on a synthetic
+assistant thinking block. All 21 rounds now project with the same tool pairs.
+The adapter ignores private thinking metadata and leaves the original SDK
+request untouched. This reproduces one possible cause of the production
+failure. V19 stores bounded failure labels with policy version `utf8-v2`
+and the dashboard adds a failure breakdown by role and reason.
+
+The CLI, core, AgentScope and web suites passed 929 tests with one optional
+live smoke test skipped. On [the synthetic repeated-log benchmark](../../../ops/TriageBenchmark.java)
+with 20 warmups and 100 samples, selector P95 changed from 13.313 ms to
+1.420 ms with the same checksum. This excludes SDK projection and logging.
+
+**Calibration.** Run [triage-calibration.sql](../../../ops/triage-calibration.sql)
+with psql on V19. The report fits the ratio of summed provider input to
+summed estimates on the first 70% of turns per model, role and version. It
+requires three training turns and leaves out-of-range estimates unchanged.
+The read-only production check for deepseek-flash v1 used six main training
+turns and three later turns. Factor 0.8853 applied to 17 of 42 holdout calls.
+Mean absolute percentage error fell from 16.14% to 12.03%, but 12 calls were
+underestimated by up to 680 tokens. Coder had no holdout. The factor is
+diagnostic only and does not change runtime budgets.
+
+**Replay.** From the agent repository run `./gradlew :cli:triageReplay`
+for offline evidence checks. The initial failure was a missing mid-log error.
+The excerpt now reserves space for the first diagnostic when the allowance
+is at least 96 tokens. All four fixtures retain their required evidence.
+
+Use `./gradlew :cli:triageReplay --args="--live --repeat=2"` for billable
+paired inference on the configured CLI model. Each repetition swaps order.
+Use `--rates=INPUT,CACHED,OUTPUT` with three numeric rates per million in
+the same currency. Any missing usage or rate leaves cost per pass unknown.
+The cost calculation includes unsuccessful calls and was checked with synthetic
+rates. Add `--fixtures=path.json` for a JSON array matching the Fixture record
+in [TriageReplay](../../../cli/src/main/java/dev/kualu/TriageReplay.java).
+Use only authorized, redacted text snapshots. Live mode sends both views to
+the configured provider. Tool results are frozen, no tools are offered or
+executed, and expected answers stay local. A nonzero exit flags a blocked
+case, missing evidence or failed exact answer.
+
+**Quality gate failed.** Across an initial live pass and two counterbalanced
+repeats on mimo-v2.6-pro, original answers passed 12/12 and selected answers
+passed 10/12. One correction check failed and one error-code response contained
+extra text. The two repeats alone reported 4,014 input tokens (1,792 cached)
+versus 612 (0 cached) and 180 versus 191 output tokens. No verified rates
+were supplied. The four synthetic fixtures use small stress budgets. Repeats
+are correlated and cannot establish production quality or monetary savings.
+Full task replay, persisted evaluation results and confidence intervals remain
+pending. No deployment or enforcement change was made.
+
+### Alibaba Cloud SLS verification
+
+The deployed [collector settings](../../../ops/sls-logtail-collection.json)
+match the running LoongCollector pipeline `agent-web-json` in Shanghai.
+It reads UTF-8 lines from `/opt/personal-assistant/logs/agent-web*.log`,
+parses JSON from `content`, parses `@timestamp` in GMT+08:00 and forwards
+to project `jason-agent`, Logstore `agent-log`. Keep the INFO log and the
+`context-triage mode=shadow` message prefix. Field values such as role and
+reason are text inside `message`. SQL aggregation requires a text index
+with analysis enabled on `message`. No second collector is needed.
+
+In SLS select Dec 30, 2026 23:30 to Jan 1, 2027 00:05 (UTC+8). Search
+`ShadowTriage` with full-text indexing, or run this query if the field
+index was active for that interval.
+
+```sql
+* | SELECT regexp_extract(message, 'role=([A-Z]+)', 1) AS agent_role,
+           regexp_extract(message, 'decision=([A-Z]+)', 1) AS decision,
+           regexp_extract(message, 'reason=([A-Za-z0-9_-]+)', 1) AS reason,
+           count(*) AS events
+    WHERE message LIKE 'context-triage mode=shadow %'
+    GROUP BY 1, 2, 3
+```
+
+On Jan 1 the local file check found 79 distinct invocation IDs in 79 valid
+JSON lines, all INFO with UTC+8 timestamps. The three extraction patterns
+matched every event. Expected counts are MAIN SELECTED 43, MAIN UNCHANGED 15,
+CODER UNCHANGED 2 and CODER UNAVAILABLE 19. The current collector diagnostic
+log showed no matching parse/send failures. These checks establish file
+compatibility and a local baseline. Cloud receipt and index settings still
+require verification through authenticated SLS access. An UNAVAILABLE event
+is a recorded selector failure and should still appear in SLS.
+
+References: [host collection](https://help.aliyun.com/zh/sls/sls-log-collection/),
+[indexing](https://help.aliyun.com/zh/sls/create-indexes/) and
+[SQL extraction](https://help.aliyun.com/zh/sls/regular-expression-functions-1).
 
 ### Delivered and verified on 2026-12-30
 
@@ -25,7 +132,7 @@ establishes no production savings or quality result.
 | Instructions | Resolver supports scoped lookup, inheritance, deduplication, refresh and a budget. Tests use simulated readers. Live sandbox discovery is pending. |
 | Tests | Both Gradle suites, `:llm-core:test` and `:llm-agentscope:test`, passed with shadow enabled, including nine new tests. |
 
-### Operating the deployed build (1cae655)
+### Operating the initial build (1cae655)
 
 The first increment measures requests in both main loops and the coder model.
 Set `AGENT_CONTEXT_TRIAGE_MAIN_MODE=shadow` or
@@ -36,13 +143,12 @@ Counts use a provisional UTF-8 size estimate. They cannot establish provider
 window safety. No model input is changed.
 
 Production settings live in the systemd drop-in
-`/etc/systemd/system/agent-web.service.d/context-triage.conf`. The current
+`/etc/systemd/system/agent-web.service.d/context-triage.conf`. The original
 observer logs role, counter, target, decision, before/after estimates, omitted
 groups, excerpt count, reason and microseconds on successful evaluation.
-Projection exceptions log only role and exception type with reason unavailable.
-There is no per-request join to billed usage or task outcomes yet.
+The initial build had no per-request join to provider usage or task outcomes.
 
-### Measurement increment (local, not deployed)
+### Measurement increment (79a8b76 deployed, Grafana import pending)
 
 The new observer emits an invocation ID and turn ID, plus a run ID for coder.
 Both chat endpoints drain the collector once at turn completion. Each row links
@@ -495,10 +601,11 @@ This feature must work even when the main agent never invokes `delegate_coder`.
 
 - [x] Merge the initial selector, three observer integrations and resolver tests.
 - [x] Deploy the backend, enable both shadow flags and verify service health.
-- [ ] Verify live decisions for main and coder, including a confirmed delegation.
+- [x] Verify live decisions for main and coder, including a confirmed delegation.
 - [x] Add per-invocation correlation, usage joins and aggregate Grafana panels.
-- [ ] Deploy the measurement increment, verify V19 and import the Grafana dashboard.
-- [ ] Build fixed replay fixtures and record baseline task outcomes and usage.
+- [x] Deploy the measurement increment and verify V19 and live shadow events.
+- [ ] Import the updated Grafana dashboard and verify all triage panels.
+- [x] Build fixed replay fixtures and record synthetic answer outcomes and usage.
 - [ ] Migrate PostgreSQL, capture main and child events before compression,
       and test recovery, idempotency, access control and deletion after restart.
 - [ ] Implement sandbox-backed instruction discovery, target tracking and
@@ -506,7 +613,7 @@ This feature must work even when the main agent never invokes `delegate_coder`.
 - [ ] Extend selector coverage with property tests for determinism, order, valid
       tool groups, non-mutation and hard limits.
 - [ ] Add Spring configuration, calibrated model limits and enforcement adapters.
-- [ ] Run paired replay and publish results against the S3.4 gates.
+- [ ] Run representative production-model replay and publish results against S3.4.
 - [ ] Enable main enforcement on a canary after all acceptance fixtures pass,
       estimates fit the safety margin and oversized fixtures show lower input.
 - [ ] Repeat shadow and canary checks for coder using
